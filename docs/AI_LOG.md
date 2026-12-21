@@ -127,3 +127,30 @@ Never invent a check. Only log things that actually happened.
 - Copy the connection string from the new branch.
 - Paste it as `TEST_DATABASE_URL=` in `.env`.
 - Tests will then create isolated schemas inside the test branch and clean up after themselves.
+
+---
+
+## 2026-12-22 — P2 Orders
+
+### What AI did
+- Created `src/modules/orders/schema.js`: Zod schemas for create (restaurant_id/restaurantId alias, items, drop) and status update (enum of valid target statuses).
+- Created `src/modules/orders/service.js`: full idempotency in one transaction using INSERT…ON CONFLICT DO NOTHING; state machine with SELECT…FOR UPDATE row lock; formatOrder() ensures id/status/total at top level; capacity release on DELIVERED/CANCELLED.
+- Created `src/modules/orders/routes.js`: three endpoints, dispatch stub called after commit.
+- Wired `/api/orders` into `src/app.js` and `tests/helpers/testApp.js`.
+- Created `tests/orders.test.js`: 44 tests across create, idempotency, 20-concurrent race, GET visibility, 10 legal transitions, 15 illegal transitions, 2 capacity-release checks.
+
+### What broke (and how fixed)
+1. `READY→CANCELLED by customer/restaurant` returned 403 instead of 409. Root cause: the first version checked `actorAllowed` (role match) and returned 403 on failure. The spec says "Anything else: 409" — the transition simply doesn't exist for that role, so it's 409. Fixed: renamed to `rolePermitted`; if the role isn't in the allowed list → 409 `INVALID_TRANSITION`.
+2. `PLACED→ACCEPTED by customer` and `READY→PICKED_UP by customer` test expectations were wrong (expected 403, correct answer is 409). Updated test names and expectations to match the spec.
+3. `assignRider()` test helper did `active_count + 1`, which hit the CHECK constraint when multiple tests reused the same rider row. Fixed: reset active_count to 0 before setting to 1.
+
+### Test results
+- orders.test.js: 44/44 passed
+- eval.test.js:   11/11 passed
+- auth.test.js:   19/19 passed
+- Total: 74/74 passed, 0 failed
+
+### Decisions made
+- Role-not-permitted returns 409 (spec: "Anything else: 409"). 403 is only for identity failures (wrong restaurant owns the order, unassigned rider trying to pick up).
+- `onDispatch` is a callback argument to `updateOrderStatus()` so P4 can swap in the real BullMQ call from routes.js without touching service.js at all.
+- Dispatch enqueue happens after `COMMIT` completes, never inside the transaction (spec requirement).

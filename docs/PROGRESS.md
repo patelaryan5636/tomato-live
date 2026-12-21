@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-21 (P1 + P7 complete; pre-P2 safety fixes applied)
+Last updated: 2026-12-22 (P2 orders complete)
 
 ## Status overview
 
@@ -8,7 +8,7 @@ Last updated: 2026-12-21 (P1 + P7 complete; pre-P2 safety fixes applied)
 |---|---|---|
 | P0 | Scaffold: folders, package.json, env, migrations, health | ✅ Done |
 | P1 | Auth: users, JWT, roles, register/login, error format | ✅ Done |
-| P2 | Orders: create, idempotency, state machine, status transitions | ⏳ Pending |
+| P2 | Orders: create, idempotency, state machine, status transitions | ✅ Done |
 | P3 | Riders & Locations: Redis GEO, lastseen, offline sweeper | ⏳ Pending |
 | P4 | Dispatch: BullMQ worker, offer locks, 30s expiry, fallback | ⏳ Pending |
 | P5 | Tracking: SSE, Redis pub/sub, ETA, heartbeat | ⏳ Pending |
@@ -83,11 +83,20 @@ Last updated: 2026-12-21 (P1 + P7 complete; pre-P2 safety fixes applied)
 - **⚠️ Action needed from Aryan before running tests**: Create a Neon branch called "test": `console.neon.tech → your project → Branches → New Branch → base "main", untick "Copy data"`. Paste its connection string as `TEST_DATABASE_URL` in `.env`.
 
 ### P2 – Orders
-- **Status:** ⏳ Pending
-- **Done:** —
-- **Pending:** orders table, idempotency_keys, POST /api/orders, state machine
-- **Decisions:** —
-- **How to test:** create order twice with same Idempotency-Key → same response
+- **Status:** ✅ Done (2026-12-22)
+- **Done:**
+  - `src/modules/orders/schema.js` – Zod schemas for create (accepts both `restaurant_id` and `restaurantId`) and status update
+  - `src/modules/orders/service.js` – `createOrder()` with full idempotency in one transaction; `getOrder()`; `updateOrderStatus()` with `SELECT … FOR UPDATE` row lock, full state machine, permission checks, capacity release on DELIVERED/CANCELLED
+  - `src/modules/orders/routes.js` – POST /api/orders, GET /api/orders/:id, POST /api/orders/:id/status; dispatch enqueue called AFTER commit (stub until P4)
+  - Idempotency: `INSERT … ON CONFLICT DO NOTHING` — same key+body → 200 with cached response; different body → 422; keys are scoped per customer
+  - State machine enforces spec exactly: PLACED→ACCEPTED requires PAID; restaurant must own order; assigned rider check; terminal states block all transitions; READY→CANCELLED only by admin
+  - Order JSON shape: `id`, `status`, `total` at top level (not wrapped)
+  - Drop location falls back to customer's saved lat/lng when not in body
+  - Pickup lat/lng populated from restaurant's saved location
+- **Decisions:**
+  - Role-not-permitted → 409 (not 403); 403 reserved for identity checks (wrong restaurant, unassigned rider)
+  - `onDispatch` passed as a callback so routes.js can swap in the real queue in P4 without touching service.js
+- **How to test:** 44 passing Jest tests: 8 create, 4 idempotency, 1 parallel race (20 concurrent → exactly 1 order), 5 GET, 10 legal transitions, 15 illegal transitions, 2 capacity release ✅
 
 ### P3 – Riders & Locations
 - **Status:** ⏳ Pending

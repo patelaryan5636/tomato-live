@@ -53,7 +53,7 @@ app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDoc));
 app.use('/api/auth', require('./modules/auth/routes'));
 
 // Phase 2: orders (P2)
-// app.use('/api/orders', require('./modules/orders/routes'));
+app.use('/api/orders', require('./modules/orders/routes'));
 
 // Phase 3: riders (P3)
 // app.use('/api/riders', require('./modules/riders/routes'));
