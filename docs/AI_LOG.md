@@ -103,3 +103,27 @@ Never invent a check. Only log things that actually happened.
 - Tests use an isolated PostgreSQL schema (not a separate database) so no second Neon database is needed. Each test suite gets schema `ts_<timestamp>_<random>` and it's dropped after the suite finishes.
 - bcrypt SALT_ROUNDS=12 for real users, 10 for eval seeding (speed matters when seeding 200 riders).
 - Eval route is always mounted in the test app regardless of ENABLE_EVAL env flag, because tests must be able to exercise it.
+
+---
+
+## 2026-12-21 — Pre-P2 safety audit
+
+### What AI checked
+1. **Test isolation**: Confirmed `TEST_DATABASE_URL` was empty → tests fell back to `DATABASE_URL` (production `neondb`). The spec forbids this. Neon free tier has only one database per project; creating a separate schema inside the same database is not sufficient isolation.
+2. **trust proxy**: Confirmed `app.set('trust proxy', …)` was missing from `src/app.js`. Render places a load-balancer in front of all web services; without trust proxy, `req.ip` is the proxy's internal IP, so `express-rate-limit` treats every user as one client.
+
+### What AI fixed
+1. `tests/helpers/testDb.js` rewritten with two hard-exit guards:
+   - Guard 1: exits if `TEST_DATABASE_URL` is empty or unset, with clear instructions to create a Neon branch.
+   - Guard 2: compares hostnames of `TEST_DATABASE_URL` and `DATABASE_URL`; exits if they match (same Neon endpoint = same cluster, different schema is not enough).
+   - Both guards print a boxed error message so the problem is obvious at a glance.
+2. `src/app.js`: added `app.set('trust proxy', 1)` immediately after `express()` construction, before any middleware.
+
+### What broke
+- Nothing broke. Both fixes are additive (a new guard and a one-line config). App loads cleanly.
+
+### What the human must do before tests can run again
+- Go to console.neon.tech → project → Branches → New Branch → name "test", base "main", untick "Copy data".
+- Copy the connection string from the new branch.
+- Paste it as `TEST_DATABASE_URL=` in `.env`.
+- Tests will then create isolated schemas inside the test branch and clean up after themselves.

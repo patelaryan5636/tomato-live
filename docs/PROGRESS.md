@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-21 (P1 + P7 complete)
+Last updated: 2026-12-21 (P1 + P7 complete; pre-P2 safety fixes applied)
 
 ## Status overview
 
@@ -77,6 +77,11 @@ Last updated: 2026-12-21 (P1 + P7 complete)
   - Route gated by `env.ENABLE_EVAL` in app.js — not reachable on deployments with the flag off
 - **How to test:** 11 passing Jest tests ✅
 
+### Pre-P2 Safety Fixes (2026-12-21)
+- **trust proxy** — Added `app.set('trust proxy', 1)` to `src/app.js`. Without it, Render's load-balancer IP is used as the client IP; every user shares one rate-limit bucket, making the limiter useless.
+- **Test database guard** — `tests/helpers/testDb.js` now hard-exits with a clear message if `TEST_DATABASE_URL` is empty **or** points to the same hostname as `DATABASE_URL`. Tests can no longer silently run against production.
+- **⚠️ Action needed from Aryan before running tests**: Create a Neon branch called "test": `console.neon.tech → your project → Branches → New Branch → base "main", untick "Copy data"`. Paste its connection string as `TEST_DATABASE_URL` in `.env`.
+
 ### P2 – Orders
 - **Status:** ⏳ Pending
 - **Done:** —
@@ -112,8 +117,10 @@ Last updated: 2026-12-21 (P1 + P7 complete)
 - **Decisions:** —
 - **How to test:** forged sig → 401; replay → 200 duplicate; correct → order updated
 
-### P7 – Eval hook
-- **Status:** ✅ Done (2026-12-21) — see P1 section above for details
+### Pre-P2 safety fixes (2026-12-21)
+- **trust proxy**: Added `app.set('trust proxy', 1)` to `src/app.js`. Without this Render's load-balancer IP is used as the client IP, making rate limiting useless (all users share one limit bucket).
+- **test database guard**: `tests/helpers/testDb.js` now hard-exits with a clear message if `TEST_DATABASE_URL` is empty OR if it points to the same hostname as `DATABASE_URL`. Tests can no longer accidentally run against the production database. A second Neon branch is required before tests can run.
+- **Action required from Aryan**: Create a Neon branch called "test" (console.neon.tech → your project → Branches → New Branch → base "main", no data copy) and paste its connection string as `TEST_DATABASE_URL` in `.env`.
 
 ### P8 – AI Support
 - **Status:** ⏳ Pending

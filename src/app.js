@@ -12,6 +12,13 @@ const env = require('./config/env');
 
 const app = express();
 
+// ─── Trust proxy ──────────────────────────────────────────────────────────────
+// Render (and most PaaS) puts a load-balancer in front of every web service.
+// Without this, req.ip is always the proxy's internal IP, so rate-limit treats
+// every user as the same client and one person can exhaust the limit for all.
+// '1' means: trust exactly one proxy hop (the Render load-balancer).
+app.set('trust proxy', 1);
+
 // ─── Request logging ──────────────────────────────────────────────────────────
 app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 
