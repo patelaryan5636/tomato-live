@@ -1,0 +1,43 @@
+'use strict';
+
+// Load .env before anything else
+require('dotenv').config();
+
+const env = require('./config/env');
+const app = require('./app');
+const runMigrations = require('./db/migrate');
+const db = require('./db/index');
+const redis = require('./redis/index');
+
+async function start() {
+  // 1. Run database migrations
+  console.log('Running migrations…');
+  await runMigrations();
+  console.log('Migrations complete.');
+
+  // 2. Start HTTP server
+  const server = app.listen(env.PORT, () => {
+    console.log(`🍅  Tomato Live running on port ${env.PORT} [${env.NODE_ENV}]`);
+    console.log(`    Swagger UI → http://localhost:${env.PORT}/docs`);
+    console.log(`    Health     → http://localhost:${env.PORT}/health`);
+  });
+
+  // 3. Graceful shutdown
+  const shutdown = async (signal) => {
+    console.log(`\nReceived ${signal}. Shutting down…`);
+    server.close(async () => {
+      await db.pool.end();
+      await redis.quit();
+      console.log('Clean shutdown complete.');
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
+start().catch((err) => {
+  console.error('Fatal startup error:', err);
+  process.exit(1);
+});

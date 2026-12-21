@@ -1,0 +1,636 @@
+openapi: 3.0.3
+info:
+  title: Tomato Live API
+  description: |
+    Food delivery dispatch backend for India AI Open 2026.
+    Handles orders, rider assignment, real-time tracking, and payments.
+  version: 1.0.0
+  contact:
+    name: Aryan
+
+servers:
+  - url: /api
+    description: API root
+
+tags:
+  - name: health
+    description: Health check
+  - name: auth
+    description: Register and login
+  - name: orders
+    description: Order lifecycle
+  - name: riders
+    description: Rider locations and offers
+  - name: payments
+    description: Webhook from payment provider
+  - name: tracking
+    description: Real-time SSE tracking
+  - name: support
+    description: AI support chat
+  - name: admin
+    description: Admin operations
+  - name: eval
+    description: Contest test hooks (ENABLE_EVAL=true only)
+
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: Health check (no DB query)
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  uptime:
+                    type: number
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Register a new user
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Login and receive a JWT
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /orders:
+    post:
+      tags: [orders]
+      summary: Create an order (idempotent)
+      operationId: createOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '200':
+          description: Duplicate – returning cached response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /orders/{id}:
+    get:
+      tags: [orders]
+      summary: Get an order by ID
+      operationId: getOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Order found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /orders/{id}/status:
+    post:
+      tags: [orders]
+      summary: Advance order status
+      operationId: updateOrderStatus
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+      responses:
+        '200':
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /orders/{id}/track:
+    get:
+      tags: [tracking]
+      summary: Subscribe to live order updates (SSE)
+      operationId: trackOrder
+      security:
+        - bearerAuth: []
+        - tokenParam: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: SSE stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /riders/{id}/location:
+    post:
+      tags: [riders]
+      summary: Update rider GPS location
+      operationId: updateRiderLocation
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocationRequest'
+      responses:
+        '204':
+          description: Location updated
+
+  /riders/{id}/offers:
+    get:
+      tags: [riders]
+      summary: Get pending offers for a rider
+      operationId: getRiderOffers
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+      responses:
+        '200':
+          description: Offers list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        offer_id:
+                          type: string
+                        order_id:
+                          type: string
+
+  /riders/{id}/offers/{offerId}/accept:
+    post:
+      tags: [riders]
+      summary: Accept a dispatch offer
+      operationId: acceptOffer
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Offer accepted
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /payments/webhook:
+    post:
+      tags: [payments]
+      summary: Receive a signed payment event
+      operationId: paymentWebhook
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema:
+            type: string
+            description: "Format: t=<unix>,v1=<hex>"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookPayload'
+      responses:
+        '200':
+          description: Acknowledged
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /support/ask:
+    post:
+      tags: [support]
+      summary: Ask the AI support bot about an order
+      operationId: supportAsk
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, question]
+              properties:
+                order_id:
+                  type: string
+                question:
+                  type: string
+      responses:
+        '200':
+          description: AI answer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answer:
+                    type: string
+                  status:
+                    type: string
+
+  /admin/delays:
+    get:
+      tags: [admin]
+      summary: Ops delay classification report
+      operationId: getDelays
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Delay reasons with counts
+
+  /eval/actors:
+    post:
+      tags: [eval]
+      summary: Seed test actors (ENABLE_EVAL=true only)
+      operationId: seedActors
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalActorsRequest'
+      responses:
+        '200':
+          description: Seeded actors with tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalActorsResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    tokenParam:
+      type: apiKey
+      in: query
+      name: token
+
+  parameters:
+    OrderId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    RiderId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [email, password, role, name]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+        role:
+          type: string
+          enum: [customer, restaurant, rider]
+        name:
+          type: string
+        lat:
+          type: number
+          description: Saved location latitude (customers)
+        lng:
+          type: number
+          description: Saved location longitude (customers)
+        capacity:
+          type: integer
+          description: Max concurrent orders (riders only)
+          default: 2
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+
+    AuthResponse:
+      type: object
+      properties:
+        token:
+          type: string
+        user:
+          type: object
+          properties:
+            id:
+              type: string
+            email:
+              type: string
+            role:
+              type: string
+            name:
+              type: string
+
+    CreateOrderRequest:
+      type: object
+      required: [restaurant_id, items]
+      properties:
+        restaurant_id:
+          type: string
+        restaurantId:
+          type: string
+          description: Alias for restaurant_id
+        items:
+          type: array
+          items:
+            type: object
+            required: [name, price, quantity]
+            properties:
+              name:
+                type: string
+              price:
+                type: number
+              quantity:
+                type: integer
+        drop:
+          type: object
+          properties:
+            lat:
+              type: number
+            lng:
+              type: number
+
+    Order:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        total:
+          type: number
+        payment_status:
+          type: string
+        restaurant_id:
+          type: string
+        customer_id:
+          type: string
+        rider_id:
+          type: string
+          nullable: true
+        pickup_lat:
+          type: number
+        pickup_lng:
+          type: number
+        drop_lat:
+          type: number
+        drop_lng:
+          type: number
+        items:
+          type: array
+          items:
+            type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    LocationRequest:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+        lng:
+          type: number
+
+    WebhookPayload:
+      type: object
+      required: [id, type, data]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          example: payment.succeeded
+        data:
+          type: object
+          required: [order_id, amount]
+          properties:
+            order_id:
+              type: string
+            amount:
+              type: number
+
+    EvalActorsRequest:
+      type: object
+      required: [riders, restaurants, customers, near, rider_capacity]
+      properties:
+        riders:
+          type: integer
+        restaurants:
+          type: integer
+        customers:
+          type: integer
+        near:
+          type: object
+          required: [lat, lng]
+          properties:
+            lat:
+              type: number
+            lng:
+              type: number
+        rider_capacity:
+          type: integer
+          default: 2
+
+    EvalActorsResponse:
+      type: object
+      properties:
+        riders:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              token:
+                type: string
+              capacity:
+                type: integer
+        restaurants:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              token:
+                type: string
+        customers:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              token:
+                type: string
+
+  responses:
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    Unauthorized:
+      description: Missing or invalid token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    Conflict:
+      description: State conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    UnprocessableEntity:
+      description: Semantic validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+
+    ErrorBody:
+      description: Standard error envelope
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  details:
+                    type: array
+                    items: {}

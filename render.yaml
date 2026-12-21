@@ -1,0 +1,53 @@
+services:
+  # ─── Web Service ────────────────────────────────────────────────────────────
+  - type: web
+    name: tomato-live-api
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENABLE_EVAL
+        value: "true"
+      - key: DISPATCH_RADIUS_KM
+        value: "5"
+      # JWT_SECRET – auto-generated random value on first deploy
+      - key: JWT_SECRET
+        generateValue: true
+      # DATABASE_URL – you fill this in the Render dashboard (sync: false = prompted on first deploy)
+      - key: DATABASE_URL
+        sync: false
+      # WEBHOOK_SECRET – you fill this in the dashboard
+      - key: WEBHOOK_SECRET
+        sync: false
+      # LLM credentials – you fill these in the dashboard
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      # Admin seed credentials – you fill these in the dashboard
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Wire REDIS_URL from the Key Value instance below
+      - key: REDIS_URL
+        fromService:
+          name: tomato-live-kv
+          type: keyvalue
+          property: connectionString
+
+  # ─── Key Value (Redis-compatible) ───────────────────────────────────────────
+  - type: keyvalue
+    name: tomato-live-kv
+    region: singapore
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: []   # only internal connections; web service uses private network
