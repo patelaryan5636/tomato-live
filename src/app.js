@@ -41,29 +41,31 @@ app.get('/health', (_req, res) => {
 const swaggerDoc = YAML.load(path.join(__dirname, '../docs/openapi.yaml'));
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDoc));
 
-// ─── API routes (stubs – filled in per phase) ─────────────────────────────────
-// Phase 1: auth
-// app.use('/api/auth', require('./modules/auth/routes'));
+// ─── API routes ───────────────────────────────────────────────────────────────
+// Phase 1 (P1): auth
+app.use('/api/auth', require('./modules/auth/routes'));
 
-// Phase 2: orders
+// Phase 2: orders (P2)
 // app.use('/api/orders', require('./modules/orders/routes'));
 
-// Phase 3: riders
+// Phase 3: riders (P3)
 // app.use('/api/riders', require('./modules/riders/routes'));
 
-// Phase 5: tracking (SSE)
+// Phase 5: tracking SSE (P5)
 // app.use('/api/orders', require('./modules/tracking/routes'));
 
-// Phase 6: payments webhook
+// Phase 6: payments webhook (P6)
 // app.use('/api/payments', require('./modules/payments/routes'));
 
-// Phase 7: eval
-// if (env.ENABLE_EVAL) app.use('/api/eval', require('./modules/eval/routes'));
+// Phase 1 (P1): eval hook – gated by ENABLE_EVAL
+if (env.ENABLE_EVAL) {
+  app.use('/api/eval', require('./modules/eval/routes'));
+}
 
-// Phase 8: support
+// Phase 8: support (P8)
 // app.use('/api/support', require('./modules/support/routes'));
 
-// Phase 9: admin
+// Phase 9: admin (P9)
 // app.use('/api/admin', require('./modules/admin/routes'));
 
 // ─── 404 and error handlers ───────────────────────────────────────────────────

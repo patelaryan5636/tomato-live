@@ -1,19 +1,19 @@
 # PROGRESS
 
-Last updated: 2026-12-21
+Last updated: 2026-12-21 (P1 + P7 complete)
 
 ## Status overview
 
 | Phase | Description | Status |
 |---|---|---|
 | P0 | Scaffold: folders, package.json, env, migrations, health | ✅ Done |
-| P1 | Auth: users, JWT, roles, register/login, error format | ⏳ Pending |
+| P1 | Auth: users, JWT, roles, register/login, error format | ✅ Done |
 | P2 | Orders: create, idempotency, state machine, status transitions | ⏳ Pending |
 | P3 | Riders & Locations: Redis GEO, lastseen, offline sweeper | ⏳ Pending |
 | P4 | Dispatch: BullMQ worker, offer locks, 30s expiry, fallback | ⏳ Pending |
 | P5 | Tracking: SSE, Redis pub/sub, ETA, heartbeat | ⏳ Pending |
 | P6 | Payments: raw-body, HMAC verify, idempotent webhook | ⏳ Pending |
-| P7 | Eval hook: seeded actors, long-lived tokens, ENABLE_EVAL gate | ⏳ Pending |
+| P7 | Eval hook: seeded actors, long-lived tokens, ENABLE_EVAL gate | ✅ Done |
 | P8 | AI Support: tool calls, ownership check, fallback template | ⏳ Pending |
 | P9 | Admin & Ops: delay report, admin cancel rules | ⏳ Pending |
 | P10 | Bonus: surge-aware assignment, batch 2 orders to one rider | ⏳ Pending |
@@ -50,11 +50,32 @@ Last updated: 2026-12-21
 - **How to test:** `GET /health` → 200 `{"status":"ok",...}` ✅ | `GET /docs/` → 200 ✅ | `GET /api/nonexistent` → 404 error envelope ✅
 
 ### P1 – Auth
-- **Status:** ⏳ Pending
-- **Done:** —
-- **Pending:** users table, JWT, roles, register/login, rate limits
-- **Decisions:** —
-- **How to test:** register → login → hit protected route with token
+- **Status:** ✅ Done (2026-12-21)
+- **Done:**
+  - `src/modules/auth/schema.js` – Zod schemas for register and login; role enum blocks 'admin' at validation layer
+  - `src/modules/auth/jwt.js` – `signToken()` (7-day), `signEvalToken()` (30-day), `verifyToken()`
+  - `src/modules/auth/service.js` – `register()` (creates user + riders row in one transaction), `login()` (bcrypt compare), `seedAdmin()` (idempotent, runs at startup)
+  - `src/modules/auth/routes.js` – POST /api/auth/register, POST /api/auth/login; rate-limited 20 req/15 min per IP
+  - `src/middleware/authenticate.js` – `authenticate` (Bearer + ?token= for SSE), `requireRole(...roles)`, `requireOwnerOrAdmin(getOwnerId)`
+  - Admin seeded at startup from ADMIN_EMAIL / ADMIN_PASSWORD env vars; registration endpoint blocks role='admin' at the Zod schema level
+- **Decisions:**
+  - bcrypt SALT_ROUNDS=12 for real users, 10 for eval seeding speed
+  - Rate limit only on login and register (not on all /api routes — load test must not be blocked)
+  - `requireOwnerOrAdmin` accepts a function so it can extract owner ID from any part of req (params, body, pre-loaded resource)
+- **How to test:** 19 passing Jest tests covering all branches ✅
+
+### P7 – Eval hook
+- **Status:** ✅ Done (2026-12-21)
+- **Done:**
+  - `src/modules/eval/schema.js` – Zod schema for POST /api/eval/actors body
+  - `src/modules/eval/service.js` – seeds riders, restaurants, customers in one transaction; each gets a 30-day JWT; riders row inserted with correct capacity
+  - `src/modules/eval/routes.js` – POST /api/eval/actors, no auth required, mounted only when ENABLE_EVAL=true
+  - `tests/eval.test.js` – 11 tests: shape, counts, token expiry, DB rows, roles, validation errors, no-auth check
+- **Decisions:**
+  - Eval tokens use `signEvalToken()` with 30-day expiry to outlast the contest window
+  - Eval user emails are unique-ified with timestamp + random hex so repeated calls don't collide
+  - Route gated by `env.ENABLE_EVAL` in app.js — not reachable on deployments with the flag off
+- **How to test:** 11 passing Jest tests ✅
 
 ### P2 – Orders
 - **Status:** ⏳ Pending
@@ -92,11 +113,7 @@ Last updated: 2026-12-21
 - **How to test:** forged sig → 401; replay → 200 duplicate; correct → order updated
 
 ### P7 – Eval hook
-- **Status:** ⏳ Pending
-- **Done:** —
-- **Pending:** POST /api/eval/actors, seeded riders/restaurants/customers, 30-day tokens
-- **Decisions:** —
-- **How to test:** call endpoint → get IDs and tokens → run a mini order flow
+- **Status:** ✅ Done (2026-12-21) — see P1 section above for details
 
 ### P8 – AI Support
 - **Status:** ⏳ Pending

@@ -22,6 +22,7 @@ const app = require('./app');
 const runMigrations = require('./db/migrate');
 const db = require('./db/index');
 const redis = require('./redis/index');
+const { seedAdmin } = require('./modules/auth/service');
 
 async function start() {
   // 1. Run database migrations
@@ -29,14 +30,17 @@ async function start() {
   await runMigrations();
   console.log('Migrations complete.');
 
-  // 2. Start HTTP server
+  // 2. Seed admin from env (idempotent)
+  await seedAdmin(env.ADMIN_EMAIL, env.ADMIN_PASSWORD);
+
+  // 3. Start HTTP server
   const server = app.listen(env.PORT, () => {
     console.log(`🍅  Tomato Live running on port ${env.PORT} [${env.NODE_ENV}]`);
     console.log(`    Swagger UI → http://localhost:${env.PORT}/docs`);
     console.log(`    Health     → http://localhost:${env.PORT}/health`);
   });
 
-  // 3. Graceful shutdown
+  // 4. Graceful shutdown
   const shutdown = async (signal) => {
     console.log(`\nReceived ${signal}. Shutting down…`);
     server.close(async () => {

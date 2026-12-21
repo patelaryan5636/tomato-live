@@ -67,3 +67,39 @@ Never invent a check. Only log things that actually happened.
 ### What broke
 ### How it was fixed
 -->
+
+---
+
+## 2026-12-21 — P1 Auth + P7 Eval hook
+
+### What AI did
+- Audited the live Neon schema against the spec: all 7 tables, both partial unique indexes on offers, all foreign keys and CHECK constraints confirmed present. No schema gaps found — no new migration needed.
+- Created `src/modules/auth/schema.js`: Zod register/login schemas. Role enum is `customer|restaurant|rider` — 'admin' is not in the enum, so any attempt to register as admin is rejected at validation with a 400 before it even reaches service code.
+- Created `src/modules/auth/jwt.js`: `signToken()` (7-day), `signEvalToken()` (30-day for eval), `verifyToken()`.
+- Created `src/modules/auth/service.js`: `register()` runs user insert + riders row insert in a single transaction; `login()` uses bcrypt.compare; `seedAdmin()` is idempotent (checks for existing admin first, inserts only if none).
+- Created `src/modules/auth/routes.js`: rate-limited (20/15 min) register and login endpoints.
+- Created `src/middleware/authenticate.js`: `authenticate` reads Bearer token or ?token= query param; `requireRole()` returns role-check middleware; `requireOwnerOrAdmin()` accepts a function to extract owner ID.
+- Created `src/modules/eval/schema.js`, `service.js`, `routes.js`: POST /api/eval/actors seeds all three actor types in one transaction with 30-day tokens.
+- Wired auth and eval routes into `src/app.js`; added `seedAdmin()` call in `src/server.js` after migrations.
+- Created `tests/helpers/testDb.js`: creates a fresh PostgreSQL schema per test run, overrides the shared db module's query/connect functions so all service code uses the test schema; tears down (DROP SCHEMA CASCADE) after tests.
+- Created `tests/helpers/testApp.js`: builds a minimal Express app after testDb.setup() has already patched the db module.
+- Created `tests/auth.test.js`: 19 tests across register, login, JWT middleware, requireRole.
+- Created `tests/eval.test.js`: 11 tests covering shape, counts, token expiry, DB rows, role in JWT, validation errors, no-auth requirement.
+- Fixed Jest config: removed `runInBand` from jest config object (it's a CLI flag only); kept `testTimeout: 30000`.
+
+### What the human checked
+- (pending — Aryan to review test output and confirm)
+
+### What broke
+- First testApp.js design used monkey-patching inside `buildTestApp()` after route files were already loaded — routes held stale db references. Redesigned: `testDb.setup()` now patches the db module object's exported functions directly (Node module cache means all existing references to `db.query` and `db.connect` pick up the new functions immediately).
+- `runInBand: true` in Jest config object caused a validation warning — Jest only accepts this as a CLI flag (`--runInBand`). Removed from config.
+
+### Test results
+- auth.test.js: 19/19 passed
+- eval.test.js: 11/11 passed
+- Total: 30/30 passed, 0 failed
+
+### Decisions made
+- Tests use an isolated PostgreSQL schema (not a separate database) so no second Neon database is needed. Each test suite gets schema `ts_<timestamp>_<random>` and it's dropped after the suite finishes.
+- bcrypt SALT_ROUNDS=12 for real users, 10 for eval seeding (speed matters when seeding 200 riders).
+- Eval route is always mounted in the test app regardless of ENABLE_EVAL env flag, because tests must be able to exercise it.
