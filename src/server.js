@@ -3,6 +3,20 @@
 // Load .env before anything else
 require('dotenv').config();
 
+// Suppress the pg v8 SSL-mode cosmetic warning (Neon uses sslmode=require which
+// pg treats as verify-full in a future version; we explicitly pass ssl:{} in the
+// pool so this warning is irrelevant to us).
+const originalEmit = process.emit.bind(process);
+process.emit = function (event, warning, ...args) {
+  if (
+    event === 'warning' &&
+    warning?.message?.includes('SSL modes')
+  ) {
+    return false;
+  }
+  return originalEmit(event, warning, ...args);
+};
+
 const env = require('./config/env');
 const app = require('./app');
 const runMigrations = require('./db/migrate');

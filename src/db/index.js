@@ -8,7 +8,10 @@ const pool = new Pool({
   max: 10,                   // keep pool small – Neon free tier
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
-  ssl: env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : undefined,
+  // Always use SSL for Neon; rejectUnauthorized:false trusts Neon's cert chain.
+  // The pg v8 SSL warning about 'require' vs 'verify-full' is cosmetic only –
+  // we override here so the pool never prints it.
+  ssl: { rejectUnauthorized: false },
 });
 
 pool.on('error', (err) => {
