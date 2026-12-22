@@ -154,3 +154,30 @@ Never invent a check. Only log things that actually happened.
 - Role-not-permitted returns 409 (spec: "Anything else: 409"). 403 is only for identity failures (wrong restaurant owns the order, unassigned rider trying to pick up).
 - `onDispatch` is a callback argument to `updateOrderStatus()` so P4 can swap in the real BullMQ call from routes.js without touching service.js at all.
 - Dispatch enqueue happens after `COMMIT` completes, never inside the transaction (spec requirement).
+
+---
+
+## 2026-12-22 — Prompt 4: Payments webhook
+
+### What AI did
+- Created `src/modules/payments/service.js`: `verifySignature()` (parses header, checks ±300s, HMAC-SHA256, timingSafeEqual) and `processPayment()` (5-step transaction: order exists check + FOR UPDATE, idempotency INSERT, amount check, PAID update, event log).
+- Created `src/modules/payments/routes.js`: POST /api/payments/webhook; reads req.rawBody; delegates to service.
+- Created `scripts/pay.js`: signs and sends a test webhook from the command line.
+- Wired `/api/payments` into `src/app.js` and `tests/helpers/testApp.js`.
+- Created `tests/payments.test.js`: 16 tests across valid, duplicate, 6 signature failure variants, amount mismatch, restaurant accept gate.
+
+### What broke (and how fixed)
+- First run: "unknown order_id in webhook" test returned 500 instead of 404. Root cause: `INSERT INTO webhook_events (order_id …)` fired the FK constraint before the service had a chance to check whether the order exists. Fix: moved `SELECT … FOR UPDATE` on the order to step 1, before the INSERT. The FK violation now never fires; the service returns 404 cleanly.
+- After the fix, the duplicate-event path needed the order row to still be there. Because step 1 uses FOR UPDATE and we ROLLBACK on duplicate detection, the row is released cleanly — no deadlock.
+
+### Test results
+- payments.test.js: 16/16 passed
+- orders.test.js:   44/44 passed
+- eval.test.js:     11/11 passed
+- auth.test.js:     19/19 passed
+- Total: 90/90 passed, 0 failed
+
+### Decisions made
+- `req.rawBody` is captured by the global `express.json({ verify: … })` callback already in place from P0 — no separate `express.raw()` route needed.
+- Other event types (not `payment.succeeded`) are acknowledged silently with `{received:true,duplicate:false}` — no error, no DB write.
+- scripts/pay.js reads WEBHOOK_SECRET from .env automatically; BASE_URL can be overridden to target Render.

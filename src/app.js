@@ -62,7 +62,7 @@ app.use('/api/orders', require('./modules/orders/routes'));
 // app.use('/api/orders', require('./modules/tracking/routes'));
 
 // Phase 6: payments webhook (P6)
-// app.use('/api/payments', require('./modules/payments/routes'));
+app.use('/api/payments', require('./modules/payments/routes'));
 
 // Phase 1 (P1): eval hook – gated by ENABLE_EVAL
 if (env.ENABLE_EVAL) {

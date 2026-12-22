@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-22
+Last updated: 2026-12-22 (Prompt 4 payments webhook complete)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -13,7 +13,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | 1 | Scaffold: folders, env, migrations, health, Swagger, render.yaml | P0 | ✅ Done |
 | 1 | Auth: register, login, JWT, roles, eval hook | P1 + P7 | ✅ Done |
 | 3 | Orders: POST /api/orders, GET, state machine, idempotency | P2 | ✅ Done |
-| 4 | Payments webhook: HMAC-SHA256, raw body, idempotent | P6 | ⏳ Pending |
+| 4 | Payments webhook: HMAC-SHA256, raw body, idempotent | P6 | ✅ Done |
 | 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ⏳ Pending |
 | 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ⏳ Pending |
 | — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ⏳ Pending |
@@ -85,9 +85,17 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Prompt 4 — Payments webhook (P6)
-- **Status:** ⏳ Pending
-- **Pending:** raw body parsing, HMAC-SHA256 verify, timing-safe compare, 300 s window, idempotent event_id insert, amount vs total check, restaurant unlock after PAID
-- **How to test:** forged sig → 401; replay → 200 duplicate:true; correct → order payment_status=PAID
+- **Status:** ✅ Done (2026-12-22) — commit follows
+- **Done:**
+  - `src/modules/payments/service.js` — `verifySignature()`: parses `t=,v1=`, checks ±300 s tolerance with `Math.abs`, computes HMAC-SHA256, compares with `crypto.timingSafeEqual` (constant-time, prevents timing attacks); `processPayment()`: order-exists check → idempotency INSERT ON CONFLICT → amount vs total check → SET payment_status=PAID → log order_event — all in one transaction
+  - `src/modules/payments/routes.js` — POST /api/payments/webhook; reads `req.rawBody` (set by global `express.json` verify callback, no extra parser needed); handles `payment.succeeded` only; ignores other event types with 200
+  - `scripts/pay.js` — CLI script: signs a webhook with the correct HMAC and sends it to any server URL
+  - Wired `/api/payments` into `src/app.js` and `tests/helpers/testApp.js`
+- **Decisions:**
+  - Order existence checked with `SELECT … FOR UPDATE` as the first step (before INSERT into webhook_events) to avoid a FK violation returning 500 on unknown order IDs
+  - Duplicate events (same event_id): `INSERT ON CONFLICT DO NOTHING` → 0 rows → rollback → return `{duplicate:true}` — the amount-mismatch check never runs for replays, so a forged replay with wrong amount still returns `{received:true,duplicate:true}` (the original valid record already exists in webhook_events)
+  - `malformed-sig` case: `v1=` field missing → length mismatch or no-field guard → 401 before any HMAC work
+- **Tests:** 16/16 (payments.test.js): 3 valid, 2 duplicate, 6 signature failures, 2 amount mismatch, 3 accept-gate ✅
 
 ---
 
