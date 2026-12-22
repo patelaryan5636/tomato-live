@@ -6,7 +6,6 @@ const testDb = require('./helpers/testDb');
 const testRedis = require('./helpers/testRedis');
 const { getApp } = require('./helpers/testApp');
 const { setLocation } = require('../src/modules/riders/location');
-const { signToken } = require('../src/modules/auth/jwt');
 
 let app;
 let server;
@@ -18,8 +17,6 @@ let restaurantId;
 let restaurantToken;
 let riderId;
 let riderToken;
-let adminToken;
-let baseUrl;
 const streams = new Set();
 
 const PICKUP = { lat: 12.9716, lng: 77.5946 };
@@ -31,8 +28,6 @@ beforeAll(async () => {
   app = getApp();
   server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
-
   let actor = await registerActor('track-customer', 'customer');
   customerId = actor.id;
   customerToken = actor.token;
@@ -44,10 +39,6 @@ beforeAll(async () => {
   actor = await registerActor('track-rider', 'rider');
   riderId = actor.id;
   riderToken = actor.token;
-  adminToken = signToken({
-    id: '00000000-0000-0000-0000-000000000001',
-    role: 'admin',
-  });
 }, 60000);
 
 afterAll(async () => {
@@ -103,7 +94,10 @@ function openTrackStream(orderId, token, queryToken = false) {
       hostname: '127.0.0.1',
       port: server.address().port,
       path,
-      headers: queryToken ? {} : { Authorization: `Bearer ${token}` },
+      headers: {
+        ...(queryToken ? {} : { Authorization: `Bearer ${token}` }),
+        'Accept-Encoding': 'gzip',
+      },
     };
     let responseStarted = false;
     const req = http.get(options, (res) => {
@@ -149,6 +143,8 @@ function openTrackStream(orderId, token, queryToken = false) {
       });
 
       const stream = {
+        requestHeaders: options.headers,
+        responseHeaders: res.headers,
         next(type, timeoutMs = 5000) {
           const eventIndex = eventQueue.findIndex((event) => event.type === type);
           if (eventIndex !== -1) return Promise.resolve(eventQueue.splice(eventIndex, 1)[0]);
@@ -188,12 +184,17 @@ function openTrackStream(orderId, token, queryToken = false) {
 }
 
 describe('GET /api/orders/:id/track (SSE)', () => {
-  test('sends a snapshot, then live status events to an authorized customer', async () => {
+  test('flushes SSE headers, then sends a snapshot and current-state ETA updates', async () => {
     const orderId = await createAssignedOrder();
-    await setLocation(riderId, PICKUP.lat - 0.01, PICKUP.lng);
+    await setLocation(riderId, PICKUP.lat, PICKUP.lng - 0.02);
     const stream = await openTrackStream(orderId, customerToken);
 
     try {
+      expect(stream.responseHeaders['content-type']).toMatch(/^text\/event-stream/);
+      expect(stream.responseHeaders['cache-control']).toContain('no-cache');
+      expect(stream.responseHeaders['x-accel-buffering']).toBe('no');
+      expect(stream.responseHeaders['content-encoding']).toBeUndefined();
+
       const snapshot = await stream.next('snapshot');
       expect(snapshot.data).toMatchObject({
         order_id: orderId,
@@ -205,12 +206,14 @@ describe('GET /api/orders/:id/track (SSE)', () => {
 
       const updated = await request(app)
         .post(`/api/orders/${orderId}/status`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ status: 'CANCELLED' });
+        .set('Authorization', `Bearer ${riderToken}`)
+        .send({ status: 'PICKED_UP' });
       expect(updated.status).toBe(200);
 
       const status = await stream.next('status');
-      expect(status.data).toMatchObject({ order_id: orderId, status: 'CANCELLED' });
+      expect(status.data).toMatchObject({ order_id: orderId, status: 'PICKED_UP' });
+      const eta = await stream.next('eta');
+      expect(eta.data.eta.minutes).toBeLessThan(snapshot.data.eta.minutes);
     } finally {
       await stream.close();
       streams.delete(stream);
@@ -226,6 +229,7 @@ describe('GET /api/orders/:id/track (SSE)', () => {
 
     const stream = await openTrackStream(orderId, customerToken, true);
     try {
+      expect(stream.requestHeaders.authorization).toBeUndefined();
       const snapshot = await stream.next('snapshot');
       expect(snapshot.data.order_id).toBe(orderId);
     } finally {

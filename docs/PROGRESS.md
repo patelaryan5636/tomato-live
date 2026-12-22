@@ -155,8 +155,8 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
   - Wired the tracking router into production and test apps; added subscriber cleanup to server shutdown and test database teardown.
   - Added `public/track.html`, a small browser demo that streams with fetch using an Authorization header and draws rider, restaurant, and drop-off markers on a simple SVG map.
 - **Decision / assumption:** The schema has no prep-duration or remaining-prep field. READY orders are dispatched only after food is ready, so this implementation uses 0 remaining prep minutes and includes `prep_remaining_minutes: 0` in the ETA.
-- **Tests:** 4/4 tracking integration tests passed: authorized snapshot and live status, query-token auth plus denial for another customer, ETA reduction after rider movement, and demo-page serving.
-- **Validation:** Final full-suite run passed: 149/149 tests across 7 suites in 262.893 s. JavaScript syntax checks, demo inline-script syntax check, and `git diff --check` passed.
+- **Tests:** 4/4 tracking integration tests passed: flushed SSE headers and snapshot, query-token auth without an Authorization header plus denial for another customer, ETA updates on rider movement and READY → PICKED_UP, and demo-page serving.
+- **Validation:** Final full-suite run passed: 149/149 tests across 7 suites in 308.101 s. JavaScript syntax checks, demo inline-script syntax check, and `git diff --check` passed.
 - **How to test:** `npm.cmd test -- --runInBand tests/tracking.test.js`; full suite: `npm.cmd run test:run`.
 - **Human review:** Pending — Aryan should review the final diff and tracking demo before committing.
 

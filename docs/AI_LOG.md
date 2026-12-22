@@ -300,9 +300,23 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 ### Decisions made
 - The existing order schema has no prep duration or remaining-prep value. Since dispatch begins at READY, ETA currently uses zero remaining prep minutes; this is returned in the ETA payload and documented in `docs/PROGRESS.md`.
 - The demo uses `fetch` with the Authorization header rather than putting the JWT in the URL.
-- No commit or push was made; Aryan asked for a commit message to push himself.
+- At the original handoff, no commit or push was made because Aryan asked to push himself. A later follow-up requested a verification update and commit/push; that work is recorded below.
 
 ### Test results
 - `npm.cmd test -- --runInBand tests/tracking.test.js`: 4/4 passed.
 - Final `npm.cmd run test:run`: 149/149 passed across 7 suites in 262.893 s (after cleanup hardening).
 - Node syntax checks, demo inline-script syntax check, and `git diff --check` passed.
+
+## 2026-12-22 — SSE verification follow-up
+
+### What AI did
+- Rechecked the SSE route and app middleware. The route calls `flushHeaders()` before writing its snapshot; it sets `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`. The app has no compression or response-buffering middleware.
+- Expanded `tests/tracking.test.js` to request `Accept-Encoding: gzip` and assert the SSE headers are received, no `Content-Encoding` is applied, and the snapshot arrives. The query-token case asserts there is no Authorization header.
+- Changed the live status test to transition READY → PICKED_UP and assert a status-triggered ETA event recalculates to the rider-to-customer route. The rider-location test also verifies an ETA event follows a location update.
+
+### What broke
+- No implementation defects were found; the requested behaviors were already present. A first attempt to spy on Node's `ServerResponse.prototype.flushHeaders` did not observe Express's response method through the test harness and failed. That brittle spy was removed; the tests assert the actual received headers and snapshot instead.
+
+### Test results
+- `npm.cmd test -- --runInBand tests/tracking.test.js`: 4/4 passed.
+- `npm.cmd run test:run`: 149/149 passed across 7 suites in 308.101 s.
