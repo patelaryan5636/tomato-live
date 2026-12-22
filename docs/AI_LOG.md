@@ -258,3 +258,22 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 - Only the BullMQ worker performs dispatch. The HTTP status route only records READY in Redis and enqueues a worker job after the order transaction commits.
 - `dispatch_round` is persisted so a rider is skipped for an order only within the current round; the partial unique indexes remain unchanged.
 - The normal test timeout remains 30 seconds; long race, safety-net, and dispatch cleanup cases opt into 180 seconds individually.
+
+---
+
+## 2026-12-22 — GitHub Actions environment validation failure
+
+### What AI did
+- Inspected failed workflow run `51076550905` and its test-step logs.
+- Found environment validation stopped Jest before any tests ran: `LLM_BASE_URL: Invalid url`.
+- Removed only the empty `LLM_BASE_URL` entry from `.github/workflows/test.yml`. The value is optional; when no LLM endpoint is configured, it must be absent rather than set to an empty string.
+- Kept the live-database test guard and all tests unchanged.
+
+### What the human checked
+- Pending — owner can review the new workflow run after push.
+
+### What broke
+- CI passed `LLM_BASE_URL=""`; the Zod config treats a present value as a URL and rejects an empty string. This is separate from the `TEST_DATABASE_URL` safety guard.
+
+### How it was fixed
+- Omitted the unused optional variable from the workflow environment. `LLM_API_KEY` remains empty, so AI calls are not enabled in CI.

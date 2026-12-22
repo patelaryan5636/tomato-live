@@ -55,7 +55,6 @@ jobs:
       DISPATCH_RADIUS_KM: "5"
       ENABLE_EVAL: "true"
       LLM_API_KEY: ""
-      LLM_BASE_URL: ""
       LLM_MODEL: ""
 
     steps:
