@@ -67,16 +67,16 @@ app.use('/api/orders', require('./modules/tracking/routes'));
 // Phase 6: payments webhook (P6)
 app.use('/api/payments', require('./modules/payments/routes'));
 
+// Phase 8: AI support (P8)
+app.use('/api/support', require('./modules/support/routes'));
+
 // Phase 1 (P1): eval hook – gated by ENABLE_EVAL
 if (env.ENABLE_EVAL) {
   app.use('/api/eval', require('./modules/eval/routes'));
 }
 
-// Phase 8: support (P8)
-// app.use('/api/support', require('./modules/support/routes'));
-
-// Phase 9: admin (P9)
-// app.use('/api/admin', require('./modules/admin/routes'));
+// Phase 9: admin operations (P9)
+app.use('/api/admin', require('./modules/admin/routes'));
 
 // ─── 404 and error handlers ───────────────────────────────────────────────────
 app.use(notFound);

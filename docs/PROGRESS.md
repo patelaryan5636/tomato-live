@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-22 (Prompt 6 dispatch complete)
+Last updated: 2026-12-22 (Prompt 8 AI support complete)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -17,7 +17,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ✅ Done |
 | 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ✅ Done |
 | — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ✅ Done |
-| — | AI Support: tool calls, ownership, fallback template | P8 | ⏳ Pending |
+| 8 | AI Support: tool calls, ownership, fallback template | P8 | ✅ Done |
 | — | Admin & Ops: delay report, admin cancel rules | P9 | ⏳ Pending |
 | — | Bonus: surge-aware assignment, batch 2 orders to one rider | P10 | ⏳ Pending |
 | — | Tests & Simulator: race tests, 200-order/100-rider script, README | P11 | ⏳ Pending |
@@ -163,8 +163,22 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### AI Support (P8)
-- **Status:** ⏳ Pending
-- **Pending:** POST /api/support/ask, tool calls (get_order, timeline, rider_location, classify_delay), server-side ownership, fallback template, GET /api/admin/delays
+- **Status:** ✅ Done (2026-12-22)
+- **Done:**
+  - Added `POST /api/support/ask` for customer-only questions, with order ownership checked by the server before any model request.
+  - Added four read-only model tools: `get_order`, `get_order_timeline`, `get_rider_location`, and `classify_delay`. Tool requests are bound to a server-side `current-order` reference and cannot fetch another order.
+  - Added an OpenAI-compatible chat-completions client using `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL`, with a 12-second timeout per attempt and one retry after a timeout, HTTP 429, or HTTP 5xx.
+  - The model receives only a normalized question intent and redacted facts. The raw question, database order/customer/rider IDs, and exact rider coordinates are not sent to the model endpoint.
+  - Missing model configuration, request failures/timeouts, prompt-override attempts, empty replies, or replies claiming a conflicting order status return a plain-language template that includes the database order status and code-computed delay reason.
+  - Added the eight code-generated delay reasons. Classification uses payment/status/offer state, marks a rider offline after 60 seconds without a location ping, and calls transit delayed when elapsed time exceeds the straight-line ETA by a 5-minute grace period.
+  - Added admin-only `GET /api/admin/delays`, which returns active delayed orders and counts by reason.
+  - Rate limiting applies to `/api/support/ask`; existing limits remain scoped to login and register. Admin delay reads are not rate limited.
+  - Updated OpenAPI response contracts. Existing `.env.example` already documents the three LLM settings.
+- **Model selection:** The configured provider is Google Gemini; `LLM_MODEL=gemini-3.5-flash-lite` was selected because it is a Flash-Lite model and the configured endpoint accepted it.
+- **Tests:** 19 focused support tests cover all eight reason codes; read-only tool calling; retry after timeout, HTTP 429, and HTTP 503; wrong-status replacement; missing-key and failure fallbacks; customer ownership; prompt override; and admin-only delay listing. Model HTTP calls in the automated suite are mocked.
+- **Validation:** Follow-up support suite passed 19/19 tests; full suite passed 168/168 across 8 suites in 165.82 s. The updated live Gemini support flow returned a valid answer using two model requests with synthetic order facts. The old 7-second total deadline had timed out; the new 12-second per-attempt timeout completed successfully. `node -c` checks and `git diff --check` passed.
+- **How to test:** `npm.cmd test -- --runInBand tests/support.test.js`; full suite: `npm.cmd run test:run`.
+- **Human review:** Pending — Aryan should review the delay classification rules and verify the configured model endpoint before enabling it.
 
 ---
 

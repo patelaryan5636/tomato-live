@@ -308,20 +308,43 @@ paths:
               properties:
                 order_id:
                   type: string
+                  format: uuid
                 question:
                   type: string
+                  minLength: 1
+                  maxLength: 2000
       responses:
         '200':
-          description: AI answer
+          description: Model answer or data-backed fallback
           content:
             application/json:
               schema:
                 type: object
+                required: [order_id, answer, status, delay_reason]
                 properties:
+                  order_id:
+                    type: string
+                    format: uuid
                   answer:
                     type: string
                   status:
                     type: string
+                    enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+                  delay_reason:
+                    type: string
+                    enum:
+                      - PAYMENT_PENDING
+                      - RESTAURANT_NOT_ACCEPTED
+                      - KITCHEN_DELAY
+                      - NO_RIDER_AVAILABLE
+                      - OFFERS_TIMING_OUT
+                      - RIDER_OFFLINE
+                      - IN_TRANSIT_DELAY
+                      - ON_TIME
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          description: Support request rate limit exceeded
 
   /admin/delays:
     get:
@@ -332,7 +355,43 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Delay reasons with counts
+          description: Computed active-order delays and reason counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delays, counts]
+                properties:
+                  delays:
+                    type: array
+                    items:
+                      type: object
+                      required: [order_id, status, delay_reason, updated_at]
+                      properties:
+                        order_id:
+                          type: string
+                          format: uuid
+                        status:
+                          type: string
+                        delay_reason:
+                          type: string
+                          enum:
+                            - PAYMENT_PENDING
+                            - RESTAURANT_NOT_ACCEPTED
+                            - KITCHEN_DELAY
+                            - NO_RIDER_AVAILABLE
+                            - OFFERS_TIMING_OUT
+                            - RIDER_OFFLINE
+                            - IN_TRANSIT_DELAY
+                        updated_at:
+                          type: string
+                          format: date-time
+                  counts:
+                    type: object
+                    additionalProperties:
+                      type: integer
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /eval/actors:
     post:

@@ -320,3 +320,50 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 ### Test results
 - `npm.cmd test -- --runInBand tests/tracking.test.js`: 4/4 passed.
 - `npm.cmd run test:run`: 149/149 passed across 7 suites in 308.101 s.
+
+## 2026-12-22 — Prompt 8: AI support and delay reporting
+
+### What AI did
+- Read `.kiro/steering/PROJECT_SPEC.md` and `docs/PROGRESS.md`, then added the customer support endpoint and admin delay report.
+- Enforced customer ownership in the server before loading tool context or contacting the model. Added only read-only tools for the order, event timeline, rider location availability, and code-computed delay reason. Model tool calls are bound to an opaque per-request order reference.
+- Added the OpenAI-compatible chat-completions client using the existing `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` settings. Each attempt now has a 12-second timeout and retries once on timeout, HTTP 429, or HTTP 5xx.
+- Kept customer data out of model requests: the raw question is mapped to a generic intent, order and rider IDs are not sent, timeline actor/data fields are omitted, and rider coordinates are reduced to location availability and last-ping age.
+- Added data-backed fallback answers for missing configuration, model failures/timeouts, prompt-override attempts, empty replies, and model replies naming a conflicting status. The fallback describes the database status in plain language and states the delay reason in plain words.
+- Added code-based classifications for all eight specified delay reasons and admin-only `GET /api/admin/delays`. Added support route-only rate limiting and updated the OpenAPI contract.
+- Added mocked-model tests for tool use and fallback/security behavior, plus pure classifier cases for every reason.
+
+### What the human checked
+- Pending — Aryan should review the delay classification rules and verify the configured model endpoint before enabling it.
+
+### What broke
+- After the model-tool test fixture was changed to include an assigned rider for the location-privacy check, its expected model sentence still said that no rider was assigned. The focused test caught the stale expectation.
+
+### How it was fixed
+- Updated the mocked model answer to match the assigned-rider fixture. No production behavior was changed for that test failure.
+
+### Decisions made
+- The support model never receives the raw customer question or precise order/rider identifiers or coordinates. It receives a generic intent and the minimum redacted facts needed to phrase a status update.
+- `RIDER_OFFLINE` follows the spec's 60-second location timeout. `IN_TRANSIT_DELAY` compares elapsed time with the straight-line pickup-to-customer ETA and allows a 5-minute grace period; other delay codes follow payment, order, and offer states.
+- The original live Gemini support-flow check exceeded the seven-second total deadline and would have used the fallback. A separate diagnostic using synthetic order facts and the same tool definitions returned a response after being given more time. The configured model is `gemini-3.5-flash-lite`; no real customer data was used. Automated model requests remain mocked.
+
+### Test results
+- `npm.cmd test -- --runInBand tests/support.test.js`: 16/16 passed.
+- `npm.cmd run test:run`: 165/165 passed across 8 suites in 157.553 s.
+- JavaScript syntax checks, OpenAPI YAML parsing, and `git diff --check` passed.
+
+## 2026-12-23 — P8 reliability follow-up
+
+### What changed
+- Increased the per-attempt model timeout to 12 seconds and added one retry for request timeouts, HTTP 429, and HTTP 5xx responses. Other failures are not retried.
+- Updated fallback wording so it includes a readable order status plus the actual status code and a plain-language delay explanation.
+- Kept model errors sanitized: API keys and provider response bodies are not included in logs or thrown error messages.
+
+### Validation
+- Added focused retry coverage for timeout, HTTP 429, and HTTP 503.
+- `npm.cmd test -- --runInBand tests/support.test.js`: 19/19 passed.
+- `npm.cmd run test:run`: 168/168 passed across 8 suites in 165.82 s.
+- The updated live Gemini support flow completed in two model requests and returned a synthetic-data answer. The earlier 7-second total timeout had failed this flow; the 12-second per-attempt setting completed it. No customer data was used.
+- `node -c` checks and `git diff --check` passed.
+
+### Model choice
+- `LLM_MODEL=gemini-3.5-flash-lite` (configured Gemini Flash-Lite model; verified against the current endpoint).

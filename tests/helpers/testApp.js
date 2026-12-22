@@ -23,6 +23,8 @@ function getApp() {
   app.use('/api/orders',   require('../../src/modules/tracking/routes'));
   app.use('/api/riders',   require('../../src/modules/riders/routes'));
   app.use('/api/payments', require('../../src/modules/payments/routes'));
+  app.use('/api/support',  require('../../src/modules/support/routes'));
+  app.use('/api/admin',    require('../../src/modules/admin/routes'));
   app.use('/api/eval',     require('../../src/modules/eval/routes'));
 
   app.use(notFound);
