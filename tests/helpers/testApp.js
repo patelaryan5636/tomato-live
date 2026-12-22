@@ -18,6 +18,7 @@ function getApp() {
 
   app.use('/api/auth',     require('../../src/modules/auth/routes'));
   app.use('/api/orders',   require('../../src/modules/orders/routes'));
+  app.use('/api/riders',   require('../../src/modules/riders/routes'));
   app.use('/api/payments', require('../../src/modules/payments/routes'));
   app.use('/api/eval',     require('../../src/modules/eval/routes'));
 

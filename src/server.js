@@ -23,6 +23,30 @@ const runMigrations = require('./db/migrate');
 const db = require('./db/index');
 const redis = require('./redis/index');
 const { seedAdmin } = require('./modules/auth/service');
+const { sweepOfflineRiders } = require('./modules/riders/location');
+
+// ── Offline rider sweeper ─────────────────────────────────────────────────────
+// Runs every SWEEPER_INTERVAL_MS (default 30 s in production, overridable for tests).
+// IMPORTANT: sweepOfflineRiders() does NOT query Postgres — Redis only.
+// This keeps Neon's free compute asleep when there is nothing else to do.
+const SWEEPER_INTERVAL_MS = parseInt(process.env.SWEEPER_INTERVAL_MS, 10) || 30_000;
+
+function startOfflineSweeper() {
+  const timer = setInterval(async () => {
+    try {
+      const removed = await sweepOfflineRiders();
+      if (removed > 0) {
+        console.log(`Offline sweeper removed ${removed} rider(s)`);
+      }
+    } catch (err) {
+      console.error('Offline sweeper error:', err.message);
+    }
+  }, SWEEPER_INTERVAL_MS);
+
+  // Don't block process exit
+  timer.unref();
+  return timer;
+}
 
 async function start() {
   // 1. Run database migrations
@@ -33,14 +57,18 @@ async function start() {
   // 2. Seed admin from env (idempotent)
   await seedAdmin(env.ADMIN_EMAIL, env.ADMIN_PASSWORD);
 
-  // 3. Start HTTP server
+  // 3. Start offline rider sweeper (Redis only, no Postgres)
+  startOfflineSweeper();
+  console.log(`Offline sweeper started (interval ${SWEEPER_INTERVAL_MS} ms)`);
+
+  // 4. Start HTTP server
   const server = app.listen(env.PORT, () => {
     console.log(`🍅  Tomato Live running on port ${env.PORT} [${env.NODE_ENV}]`);
     console.log(`    Swagger UI → http://localhost:${env.PORT}/docs`);
     console.log(`    Health     → http://localhost:${env.PORT}/health`);
   });
 
-  // 4. Graceful shutdown
+  // 5. Graceful shutdown
   const shutdown = async (signal) => {
     console.log(`\nReceived ${signal}. Shutting down…`);
     server.close(async () => {

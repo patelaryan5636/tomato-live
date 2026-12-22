@@ -204,3 +204,27 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 - eval.test.js:     11/11 passed
 - auth.test.js:     19/19 passed
 - Total: 96/96 passed, 0 failed
+
+---
+
+## 2026-12-22 — Prompt 5: Rider locations
+
+### What AI did
+- Created `src/modules/riders/schema.js`: Zod `{lat,lng}` with range checks; passthrough for extra fields.
+- Created `src/modules/riders/routes.js`: POST location (rider-only, ownership, Redis-only, 204); GET offers (rider/admin, PENDING+unexpired, correct shape); accept stub (501).
+- Updated `src/server.js`: added `startOfflineSweeper()` using `setInterval` + `timer.unref()`; interval configurable via `SWEEPER_INTERVAL_MS`; zero Postgres queries inside the function.
+- Wired `/api/riders` into `src/app.js` and `tests/helpers/testApp.js`.
+- Created `tests/helpers/testRedis.js`: lightweight test-only Redis client with finite retries and lazyConnect to prevent Jest hang.
+- Created `tests/riders.test.js`: 25 tests across 5 groups.
+
+### What broke (and how fixed)
+- **Jest hung silently** on first run. Root cause: the shared `src/redis/index.js` module uses `maxRetriesPerRequest: null` (required by BullMQ). When tests imported it directly, the persistent retry loop prevented Jest's `--forceExit` from killing the process within the timeout. Fix: created `tests/helpers/testRedis.js` with `maxRetriesPerRequest: 3` and `lazyConnect: true`; `disconnect()` calls `quit()` cleanly in `afterAll`. The shared production module is untouched.
+- **Previous shell commands hung** because zombie Node processes from earlier failed runs were holding terminal stdin. Solved by using `control_pwsh_process` (background terminal) for test runs.
+
+### Test results
+- riders.test.js:   25/25 passed
+- payments.test.js: 22/22 passed
+- orders.test.js:   44/44 passed
+- eval.test.js:     11/11 passed
+- auth.test.js:     19/19 passed
+- Total: 121/121 passed, 0 failed

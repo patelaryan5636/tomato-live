@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-22 (Prompt 4 payments webhook + edge case audit complete)
+Last updated: 2026-12-22 (Prompt 5 rider locations complete)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -14,7 +14,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | 1 | Auth: register, login, JWT, roles, eval hook | P1 + P7 | ✅ Done |
 | 3 | Orders: POST /api/orders, GET, state machine, idempotency | P2 | ✅ Done |
 | 4 | Payments webhook: HMAC-SHA256, raw body, idempotent | P6 | ✅ Done |
-| 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ⏳ Pending |
+| 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ✅ Done |
 | 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ⏳ Pending |
 | — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ⏳ Pending |
 | — | AI Support: tool calls, ownership, fallback template | P8 | ⏳ Pending |
@@ -105,10 +105,20 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Prompt 5 — Locations (P3)
-- **Status:** ⏳ Pending (location.js helper written — uncommitted)
-- **Partial:** src/modules/riders/location.js — setLocation(), findNearbyRiders(), sweepOfflineRiders(), getRiderPosition() in Redis only
-- **Pending:** src/modules/riders/routes.js (POST /api/riders/:id/location, GET /api/riders/:id/offers, POST /api/riders/:id/offers/:offerId/accept stub), sweeper interval in server.js, wire into app.js, tests/riders.test.js
-- **How to test:** ping location → Redis GEOSEARCH finds it; silence 60 s → removed by sweeper
+- **Status:** ✅ Done (2026-12-22)
+- **Done:**
+  - `src/modules/riders/schema.js` — Zod `{lat, lng}` validation; passthrough for extra fields (spec §7)
+  - `src/modules/riders/routes.js` — POST /api/riders/:id/location (rider-only, ownership check, Redis only, 204); GET /api/riders/:id/offers (rider or admin, returns `{offers:[{offer_id,order_id}]}` for PENDING unexpired offers); POST /api/riders/:id/offers/:offerId/accept → 501 NOT_IMPLEMENTED until phase 6
+  - `src/server.js` — `startOfflineSweeper()` scheduled with `setInterval`; interval configurable via `SWEEPER_INTERVAL_MS` env var (default 30 s); timer uses `.unref()` so it never blocks process exit; no Postgres queries inside the sweeper
+  - `src/app.js` — `/api/riders` route mounted
+  - `tests/helpers/testApp.js` — riders route added
+  - `tests/helpers/testRedis.js` — lightweight test-only Redis client (finite retry count, `lazyConnect:true`) so Jest exits cleanly without hanging on the shared `maxRetriesPerRequest:null` client required by BullMQ
+  - `tests/riders.test.js` — 25 tests
+- **Decisions:**
+  - The shared `src/redis/index.js` keeps `maxRetriesPerRequest:null` (BullMQ requirement). Tests use a separate `testRedis` client with `maxRetriesPerRequest:3` and `lazyConnect:true` to avoid Jest hang on teardown.
+  - Sweeper uses `timer.unref()` so it does not keep the process alive when graceful shutdown is signalled.
+  - `findNearbyRiders` filters by last-seen inside the loop — GEOSEARCH returns all members within radius regardless of freshness, then we exclude those with stale timestamps.
+- **Tests:** 25/25 (riders.test.js): 11 location endpoint, 3 offline exclusion, 4 sweeper, 6 offers endpoint, 1 accept stub ✅
 
 ---
 

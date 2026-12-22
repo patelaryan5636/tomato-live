@@ -55,8 +55,8 @@ app.use('/api/auth', require('./modules/auth/routes'));
 // Phase 2: orders (P2)
 app.use('/api/orders', require('./modules/orders/routes'));
 
-// Phase 3: riders (P3)
-// app.use('/api/riders', require('./modules/riders/routes'));
+// Phase 3: riders (P3) — locations, offers, accept stub
+app.use('/api/riders', require('./modules/riders/routes'));
 
 // Phase 5: tracking SSE (P5)
 // app.use('/api/orders', require('./modules/tracking/routes'));
