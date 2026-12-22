@@ -58,7 +58,8 @@ function dbName(url) {
   }
 }
 
-// Extract the host (endpoint) to detect same-database connections
+// Extract the host (endpoint) to detect same-database connections.
+// In CI both URLs point to localhost — that's fine and expected.
 function dbHost(url) {
   try {
     return new URL(url).hostname;
@@ -67,7 +68,9 @@ function dbHost(url) {
   }
 }
 
-if (dbHost(TEST_URL) === dbHost(LIVE_URL)) {
+const isLocalHost = (h) => h === 'localhost' || h === '127.0.0.1' || h === '::1';
+
+if (dbHost(TEST_URL) === dbHost(LIVE_URL) && !isLocalHost(dbHost(TEST_URL))) {
   console.error(`
 ╔══════════════════════════════════════════════════════════════════╗
 ║  TESTS BLOCKED – TEST_DATABASE_URL points to the same host      ║
@@ -82,10 +85,18 @@ let pool = null;
 let schemaName = null;
 
 async function setup() {
+  // Use SSL only when connecting to a remote host (Neon etc).
+  // Local CI Postgres does not have SSL enabled.
+  const isLocal = isLocalHost(dbHost(TEST_URL));
   pool = new Pool({
     connectionString: TEST_URL,
-    max: 5,
-    ssl: { rejectUnauthorized: false },
+    // 20 connections: the 50-concurrent race test queues acceptOffer calls
+    // which each need one pg client.  With 5 connections most of the 50
+    // callers would wait for a slot, adding latency and making the test
+    // appear to time-out against Neon.  20 gives enough headroom without
+    // exceeding Neon free-tier limits (which allow ~100 connections).
+    max: 20,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
   });
 
   // Unique schema per test suite so parallel suites never collide
@@ -96,11 +107,14 @@ async function setup() {
     await client.query(`CREATE SCHEMA "${schemaName}"`);
     await client.query(`SET search_path TO "${schemaName}"`);
 
-    const migrationSql = fs.readFileSync(
-      path.join(__dirname, '../../migrations/001_initial_schema.sql'),
-      'utf8'
-    );
-    await client.query(migrationSql);
+    const migrationsDir = path.join(__dirname, '../../migrations');
+    const migrationFiles = fs.readdirSync(migrationsDir)
+      .filter((file) => file.endsWith('.sql'))
+      .sort();
+    for (const file of migrationFiles) {
+      const migrationSql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+      await client.query(migrationSql);
+    }
   } finally {
     client.release();
   }
@@ -126,15 +140,32 @@ async function setup() {
 }
 
 async function teardown() {
-  if (pool) {
-    const client = await pool.connect();
+  if (!pool) return;
+  const activePool = pool;
+  pool = null;
+  try {
+    const client = await activePool.connect();
     try {
       await client.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     } finally {
       client.release();
     }
-    await pool.end();
-    pool = null;
+    if (activePool.waitingCount !== 0 || activePool.idleCount !== activePool.totalCount) {
+      throw new Error(
+        `Test database connections leaked: total=${activePool.totalCount}, ` +
+        `idle=${activePool.idleCount}, waiting=${activePool.waitingCount}`
+      );
+    }
+  } finally {
+    try {
+      await activePool.end();
+    } finally {
+      const redisPath = require.resolve('../../src/redis/index');
+      const redisModule = require.cache[redisPath];
+      if (redisModule && redisModule.exports.status !== 'end') {
+        await redisModule.exports.quit();
+      }
+    }
   }
 }
 

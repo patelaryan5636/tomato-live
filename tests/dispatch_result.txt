@@ -1,0 +1,42 @@
+  console.log
+    Redis connected
+
+      at EventEmitter.log (src/redis/index.js:14:35)
+
+  console.log
+    Race test elapsed: 16756ms
+
+      at Object.log (tests/dispatch.test.js:331:13)
+
+PASS tests/dispatch.test.js (56.778 s)
+  tryCreateOffer()
+    √ creates an offer for the nearest online rider (1145 ms)
+    √ returns NO_RIDER when no riders are online (375 ms)
+    √ returns NOT_READY when order is not in READY state (351 ms)
+    √ skips already-offered rider; returns ALL_TRIED when all tried (1557 ms)
+    √ respects rider capacity (1179 ms)
+  acceptOffer()
+    √ assigns rider to order and increments active_count (1361 ms)
+    √ offer becomes ACCEPTED (1367 ms)
+    √ expired offer → 409 OFFER_EXPIRED (728 ms)
+    √ wrong rider → 403 FORBIDDEN (599 ms)
+    √ same rider accepting twice → idempotent, no error (1706 ms)
+  POST /api/riders/:id/offers/:offerId/accept — HTTP
+    √ 200 with order body on valid accept (1216 ms)
+    √ 409 on expired offer (751 ms)
+    √ 403 when different rider uses correct URL (270 ms)
+    √ 401 without token (4 ms)
+  Concurrency race — no double assignment
+    √ 50 concurrent accepts: exactly one succeeds, DB stays consistent (18339 ms)
+    √ 20 orders assigned to one rider (capacity 2): active_count never exceeds capacity (16076 ms)
+    √ partial unique index prevents two simultaneous PENDING offers for same order (1048 ms)
+  dispatch:pending safety-net set
+    √ add and remove work correctly (128 ms)
+    √ acceptOffer removes the order from dispatch:pending (2698 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       19 passed, 19 total
+Snapshots:   0 total
+Time:        57.082 s
+Ran all test suites matching /tests\\dispatch.test.js/i.
+Force exiting Jest: Have you considered using `--detectOpenHandles` to detect async operations that kept running after all tests finished?

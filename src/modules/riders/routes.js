@@ -5,6 +5,8 @@ const { authenticate, requireRole } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
 const { locationSchema } = require('./schema');
 const { setLocation } = require('./location');
+const { acceptOffer } = require('../dispatch/service');
+const { formatOrder } = require('../orders/service');
 const db = require('../../db/index');
 
 const router = express.Router();
@@ -64,11 +66,23 @@ router.get('/:id/offers', async (req, res, next) => {
   }
 });
 
-// ─── POST /api/riders/:id/offers/:offerId/accept ──────────────────────────────
-// Phase 6 (dispatch) implements this.  Return 501 until then.
-router.post('/:id/offers/:offerId/accept', (_req, res, next) => {
-  next(createError(501, 'NOT_IMPLEMENTED',
-    'Offer acceptance is not yet implemented — coming in dispatch phase'));
+// ─── POST /api/riders/:id/offers/:offerId/accept ─────────────────────────────
+// Accept a dispatch offer. Lock order → rider → offer (spec order).
+// Returns the updated order object.
+router.post('/:id/offers/:offerId/accept', requireRole('rider'), async (req, res, next) => {
+  try {
+    const { id: riderId, offerId } = req.params;
+
+    // Only the rider whose token matches the URL param
+    if (req.user.id !== riderId) {
+      return next(createError(403, 'FORBIDDEN', 'You can only accept your own offers'));
+    }
+
+    const updatedOrderRow = await acceptOffer(offerId, riderId);
+    res.json(formatOrder(updatedOrderRow));
+  } catch (err) {
+    next(err);
+  }
 });
 
 module.exports = router;

@@ -24,6 +24,9 @@ const db = require('./db/index');
 const redis = require('./redis/index');
 const { seedAdmin } = require('./modules/auth/service');
 const { sweepOfflineRiders } = require('./modules/riders/location');
+const { startWorker, stopWorker } = require('./modules/dispatch/worker');
+const { startDispatchSweeper, stopDispatchSweeper } = require('./modules/dispatch/sweeper');
+const { rebuildDispatchSet } = require('./modules/dispatch/service');
 
 // ── Offline rider sweeper ─────────────────────────────────────────────────────
 // Runs every SWEEPER_INTERVAL_MS (default 30 s in production, overridable for tests).
@@ -61,16 +64,25 @@ async function start() {
   startOfflineSweeper();
   console.log(`Offline sweeper started (interval ${SWEEPER_INTERVAL_MS} ms)`);
 
-  // 4. Start HTTP server
+  // 4. Rebuild dispatch:pending set from Postgres (runs once at startup)
+  await rebuildDispatchSet();
+
+  // 5. Start dispatch worker and safety-net sweeper
+  startWorker();
+  startDispatchSweeper();
+
+  // 6. Start HTTP server
   const server = app.listen(env.PORT, () => {
     console.log(`🍅  Tomato Live running on port ${env.PORT} [${env.NODE_ENV}]`);
     console.log(`    Swagger UI → http://localhost:${env.PORT}/docs`);
     console.log(`    Health     → http://localhost:${env.PORT}/health`);
   });
 
-  // 5. Graceful shutdown
+  // 7. Graceful shutdown
   const shutdown = async (signal) => {
     console.log(`\nReceived ${signal}. Shutting down…`);
+    await stopWorker();
+    stopDispatchSweeper();
     server.close(async () => {
       await db.pool.end();
       await redis.quit();

@@ -1,0 +1,6 @@
+  console.log
+    Redis connected
+
+      at EventEmitter.log (src/redis/index.js:14:35)
+
+^C^C

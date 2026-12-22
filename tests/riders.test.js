@@ -318,6 +318,7 @@ describe('GET /api/riders/:id/offers', () => {
     expect(found).toBeDefined();
     expect(found.offer_id).toBe(offerId);
     expect(found.order_id).toBe(orderId);
+    expect(Object.keys(found).sort()).toEqual(['offer_id', 'order_id']);
   });
 
   test('expired offers are excluded', async () => {
@@ -355,17 +356,25 @@ describe('GET /api/riders/:id/offers', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 5. POST /api/riders/:id/offers/:offerId/accept — 501 stub
+// 5. POST /api/riders/:id/offers/:offerId/accept
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('POST /api/riders/:id/offers/:offerId/accept — 501 stub', () => {
-  test('returns 501 NOT_IMPLEMENTED', async () => {
+describe('POST /api/riders/:id/offers/:offerId/accept', () => {
+  test('runs the accept logic and returns the assigned order', async () => {
+    const orderId = await createTestOrder();
+    await testDb.query(
+      `UPDATE orders SET status = 'READY', pickup_lat = $1, pickup_lng = $2 WHERE id = $3`,
+      [BASE_LAT, BASE_LNG, orderId]
+    );
+    const offerId = await insertPendingOffer(orderId, rider1Id, 30);
+
     const res = await request(app)
-      .post(`/api/riders/${rider1Id}/offers/some-offer-id/accept`)
+      .post(`/api/riders/${rider1Id}/offers/${offerId}/accept`)
       .set('Authorization', `Bearer ${rider1Token}`);
 
-    expect(res.status).toBe(501);
-    expect(res.body.error.code).toBe('NOT_IMPLEMENTED');
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(orderId);
+    expect(res.body.rider_id).toBe(rider1Id);
   });
 });
 

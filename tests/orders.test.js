@@ -568,6 +568,8 @@ describe('DELIVERED/CANCELLED releases rider active_count', () => {
     // active_count is now 1 (set by assignRider helper)
     await setStatus(riderToken, id, 'PICKED_UP');
     await setStatus(riderToken, id, 'DELIVERED');
+    const repeatedDelivery = await setStatus(riderToken, id, 'DELIVERED');
+    expect(repeatedDelivery.status).toBe(409);
 
     const { rows } = await testDb.query(
       'SELECT active_count FROM riders WHERE id = $1', [riderId]

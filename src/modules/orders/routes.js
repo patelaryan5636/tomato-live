@@ -5,6 +5,8 @@ const { authenticate, requireRole } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
 const { createOrderSchema, updateStatusSchema } = require('./schema');
 const { createOrder, getOrder, updateOrderStatus } = require('./service');
+const { enqueueDispatch } = require('../../queue/index');
+const { addToDispatchSet, removeFromDispatchSet } = require('../dispatch/service');
 
 const router = express.Router();
 
@@ -61,17 +63,26 @@ router.post('/:id/status', async (req, res, next) => {
   try {
     const { status: newStatus } = updateStatusSchema.parse(req.body);
 
-    // onDispatch is a no-op stub until P4 wires the real queue
-    const onDispatch = async (orderId) => {
-      // Will be replaced in P4 with: await enqueueDispatch(orderId)
-      console.log(`[stub] dispatch enqueued for order ${orderId}`);
+    // Queue dispatch only after the status transaction commits. The worker
+    // performs dispatch; HTTP requests never do.
+    const onStatusCommitted = async (orderId, status) => {
+      try {
+        if (status === 'READY') {
+          await addToDispatchSet(orderId);
+          await enqueueDispatch(orderId, 0);
+        } else {
+          await removeFromDispatchSet(orderId);
+        }
+      } catch (err) {
+        console.error('Dispatch status handling failed for order', orderId, err.message);
+      }
     };
 
     const updated = await updateOrderStatus(
       req.params.id,
       newStatus,
       req.user,
-      onDispatch
+      onStatusCommitted
     );
 
     res.json(updated);

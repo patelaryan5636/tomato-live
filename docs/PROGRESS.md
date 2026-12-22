@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-22 (Prompt 5 rider locations complete)
+Last updated: 2026-12-22 (Prompt 6 dispatch complete)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -15,7 +15,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | 3 | Orders: POST /api/orders, GET, state machine, idempotency | P2 | ✅ Done |
 | 4 | Payments webhook: HMAC-SHA256, raw body, idempotent | P6 | ✅ Done |
 | 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ✅ Done |
-| 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ⏳ Pending |
+| 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ✅ Done |
 | — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ⏳ Pending |
 | — | AI Support: tool calls, ownership, fallback template | P8 | ⏳ Pending |
 | — | Admin & Ops: delay report, admin cancel rules | P9 | ⏳ Pending |
@@ -123,9 +123,25 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Prompt 6 — Dispatch (P4)
-- **Status:** ⏳ Pending
-- **Pending:** BullMQ queue setup, dispatch worker (GEOSEARCH → offer creation with FOR UPDATE SKIP LOCKED), 30 s expiry job, accept endpoint, safety-net Redis set, startup rebuild, sweeper
-- **How to test:** concurrent accepts → only one wins; offer expires → next rider offered
+- **Status:** ✅ Done (2026-12-22) — Copilot took over phase 6
+- **Done:**
+  - Added `src/queue/index.js` and `src/modules/dispatch/worker.js`: READY orders are queued after commit; the BullMQ worker finds nearby riders, offers the order, retries, starts new rounds, and expires only offers still `PENDING`.
+  - Added `src/modules/dispatch/service.js`: `acceptOffer()` locks ORDER → RIDER → OFFER, is idempotent for the same rider, rejects late accepts with `409 OFFER_EXPIRED`, assigns the rider, changes offer states, updates capacity, and logs the event transactionally.
+  - Reduced the accept transaction from 7 database round trips to 4 by grouping ordered row locks into one query and grouping assignment, capacity update, offer updates, and event logging into one query.
+  - Reduced the offer-creation transaction from 6 database round trips to 5 by combining the order lock and live-offer check, then guarding the offer insert with live pending-offer capacity.
+  - Added `dispatch_round` in `migrations/002_dispatch_rounds.sql`; a rider can be offered the same order again in a later round, but not twice in one round.
+  - Added `src/modules/dispatch/sweeper.js` and startup wiring: the Redis pending set is rebuilt once from Postgres, then the 5-second safety net only reads Redis and enqueues work.
+  - Terminal order transitions now expire pending offers even if nobody accepted them. Assigned rider capacity is decremented once; inconsistent capacity fails the transaction instead of being silently hidden.
+  - Wired the real rider accept route; `GET /api/riders/:id/offers` returns only `offer_id` and `order_id`.
+  - Added `.github/workflows/test.yml` to run the full suite on every push using PostgreSQL and Redis services.
+  - Race and safety-net tests have their own 180-second timeout; dispatch cleanup has a 180-second `afterAll` timeout. The normal Jest timeout remains 30 seconds. Production pg pool max is 10; the isolated test pool is 20 for concurrent races, and test teardown checks for unreleased connections and closes Redis.
+- **Initial timing observation:** The reported three dispatch timeouts did not reproduce in the takeover baseline run: 19/19 tests passed in 49.352 s, with the 50-accept test at 13.652 s. The previous `dispatch_out.txt` was interrupted by Ctrl-C and did not contain completed timeout results. The remote-Neon latency concern was still addressed through fewer transaction round trips and explicit race/safety-net timeouts.
+- **Validation:**
+  - `tests/dispatch.test.js`: 24/24 passed.
+  - Both race tests run three times: all six race executions passed. 50 accepts logged 3.666 s, 3.626 s, and 3.738 s; the 20-order capacity test passed each time.
+  - Full suite: 145/145 tests passed across 6 suites in 146.081 s.
+  - Workflow YAML and JavaScript syntax checks passed; no database pool leaks or open Redis handles were reported.
+- **How to test:** `npm.cmd test -- --runInBand`; repeat both races with `npm.cmd test -- --runInBand tests/dispatch.test.js --testNamePattern="50 concurrent accepts|20 orders assigned"`.
 
 ---
 

@@ -228,3 +228,33 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 - eval.test.js:     11/11 passed
 - auth.test.js:     19/19 passed
 - Total: 121/121 passed, 0 failed
+
+---
+
+## 2026-12-22 — Prompt 6: Dispatch takeover
+
+### What AI did
+- Copilot took over phase 6 and read `.kiro/steering/project_spec.md`, `docs/PROGRESS.md`, and this log before changing the dispatch code.
+- Ran the dispatch baseline: 19/19 passed in 49.352 s; the 50-accept test logged 13.652 s. This did not reproduce the three timeout failures reported at handoff. The workspace `dispatch_out.txt` was interrupted by Ctrl-C and contained no completed failure report.
+- Reduced `acceptOffer()` from 7 to 4 database round trips by locking ORDER → RIDER → OFFER through ordered CTEs and combining all successful writes into one statement.
+- Reduced offer-creation transactions from 6 to 5 database round trips, while keeping row locks, active-count plus live-pending-offer capacity, and the partial unique index protections.
+- Added dispatch-round tracking, a same-order worker race test, cancellation expiry coverage, startup rebuild coverage, a no-Postgres safety-net test, capacity-release-once coverage, and 180-second race/safety-net/dispatch-cleanup timeouts.
+- Hardened dispatch `afterAll` cleanup with nested `finally` blocks, closed shared Redis clients, and made the test database helper fail explicitly if checked-out pool connections remain.
+- Wired the POST accept route to the real transaction and updated the obsolete 501 test to verify real acceptance. Added an exact response-key assertion for GET offers.
+- Added `.github/workflows/test.yml` with PostgreSQL and Redis services; pushes to any branch trigger all tests.
+- First full run found the old riders test still expected a 501 stub; it also sent a non-UUID fake offer id and received a DB UUID error. Replaced that stale expectation with an actual READY order and valid offer acceptance; the test was not removed or weakened.
+- Final validation: dispatch tests 24/24; full suite 145/145 across 6 suites in 146.081 s; both race tests passed in each of 3 runs. The 50-accept timings were 3.666 s, 3.626 s, and 3.738 s; the capacity-2 tests also passed all three runs. JavaScript syntax, workflow YAML, pool cleanup, and absence of open Redis handles were checked.
+
+### What the human checked
+- Pending — Aryan should review the final diff and GitHub Actions run after push.
+
+### What broke
+- The existing riders test asserted the phase-5 placeholder returned 501 after phase 6 had already replaced that route. It failed with 500 because its fake offer id was not a UUID.
+
+### How it was fixed
+- Changed the test to create a valid READY order and pending offer, then assert that the endpoint returns 200 with that order assigned to the rider. The full suite then passed.
+
+### Decisions made
+- Only the BullMQ worker performs dispatch. The HTTP status route only records READY in Redis and enqueues a worker job after the order transaction commits.
+- `dispatch_round` is persisted so a rider is skipped for an order only within the current round; the partial unique indexes remain unchanged.
+- The normal test timeout remains 30 seconds; long race, safety-net, and dispatch cleanup cases opt into 180 seconds individually.

@@ -214,9 +214,9 @@ const TRANSITIONS = {
  * Advance an order's status.
  * Runs inside a transaction with SELECT ... FOR UPDATE.
  * Returns the updated order.
- * Calls onDispatch(orderId) after commit when status becomes READY (stub for P4).
+ * Calls onStatusCommitted(orderId, status) after commit for dispatch cleanup.
  */
-async function updateOrderStatus(orderId, newStatus, actor, onDispatch) {
+async function updateOrderStatus(orderId, newStatus, actor, onStatusCommitted) {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
@@ -291,15 +291,22 @@ async function updateOrderStatus(orderId, newStatus, actor, onDispatch) {
       [orderId, newStatus, actor.id, JSON.stringify({ from: currentStatus })]
     );
 
-    // If DELIVERED or CANCELLED and rider was assigned, release capacity
-    if ((newStatus === 'DELIVERED' || newStatus === 'CANCELLED') && order.rider_id) {
-      await client.query(
-        `UPDATE riders
-         SET active_count = GREATEST(active_count - 1, 0)
-         WHERE id = $1`,
-        [order.rider_id]
-      );
-      // Expire any pending offers for this order
+    if (newStatus === 'DELIVERED' || newStatus === 'CANCELLED') {
+      if (order.rider_id) {
+        const released = await client.query(
+          `UPDATE riders
+           SET active_count = active_count - 1
+           WHERE id = $1 AND active_count > 0
+           RETURNING id`,
+          [order.rider_id]
+        );
+        if (released.rowCount !== 1) {
+          throw new Error(`Rider capacity is inconsistent for order ${orderId}`);
+        }
+      }
+
+      // Pending offers must expire even when cancellation happens before
+      // any rider accepts and the order has no assigned rider.
       await client.query(
         `UPDATE offers SET status = 'EXPIRED'
          WHERE order_id = $1 AND status = 'PENDING'`,
@@ -309,10 +316,11 @@ async function updateOrderStatus(orderId, newStatus, actor, onDispatch) {
 
     await client.query('COMMIT');
 
-    // Enqueue dispatch AFTER commit — never inside the transaction
-    if (newStatus === 'READY' && typeof onDispatch === 'function') {
-      onDispatch(orderId).catch((err) => {
-        console.error('Dispatch enqueue failed for order', orderId, err.message);
+    // Dispatch work is enqueued only after commit; the BullMQ worker performs it.
+    if (typeof onStatusCommitted === 'function' &&
+        ['READY', 'DELIVERED', 'CANCELLED'].includes(newStatus)) {
+      onStatusCommitted(orderId, newStatus).catch((err) => {
+        console.error('Dispatch status handling failed for order', orderId, err.message);
       });
     }
 
