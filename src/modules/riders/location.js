@@ -10,6 +10,7 @@
  */
 
 const redis = require('../../redis/index');
+const { publishRiderLocation } = require('../tracking/pubsub');
 
 const GEO_KEY      = 'riders:geo';
 const LASTSEEN_KEY = 'riders:lastseen';
@@ -25,6 +26,11 @@ async function setLocation(riderId, lat, lng) {
   // Redis GEOADD expects longitude FIRST, then latitude
   await redis.geoadd(GEO_KEY, lng, lat, riderId);
   await redis.zadd(LASTSEEN_KEY, now, riderId);
+  await publishRiderLocation(riderId, {
+    lat,
+    lng,
+    updated_at: new Date(now * 1000).toISOString(),
+  });
 }
 
 /**

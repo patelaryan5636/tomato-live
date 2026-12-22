@@ -277,3 +277,32 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 
 ### How it was fixed
 - Omitted the unused optional variable from the workflow environment. `LLM_API_KEY` remains empty, so AI calls are not enabled in CI.
+
+## 2026-12-22 — Prompt 7: Order tracking
+
+### What AI did
+- Copilot took over phase 7 and read `.kiro/steering/PROJECT_SPEC.md`, `docs/PROGRESS.md`, and this log before making changes.
+- Added the tracking SSE endpoint with an authorized snapshot, live `status`, `rider_location`, and `eta` events, a 15-second heartbeat, Redis Pub/Sub, and unsubscribe cleanup on disconnect.
+- Wired status changes, rider assignment, and Redis-only location pings to publish tracking events. Mounted the endpoint in production and test apps and added subscriber shutdown cleanup.
+- Added Haversine-based straight-line ETA calculations using the spec's 1.3 route factor and 20 km/h rider speed.
+- Added `public/track.html`, a small fetch-streaming demo that displays events and plots the rider, restaurant, and destination on an SVG map.
+- Added four tracking integration tests, including access denial for a different customer and a check that a rider move reduces ETA.
+
+### What the human checked
+- Pending — Aryan should review the final diff, run the demo against a local test order, and decide whether the zero-prep assumption matches the intended demo data.
+
+### What broke
+- During review of the initial wiring, `src/app.js` had a duplicate `path` import that would have caused a syntax error. It was removed before running tests; no test failures occurred.
+
+### How it was fixed
+- Kept the existing `path` import and used it for static-file serving. All four tracking tests and the full suite then passed.
+
+### Decisions made
+- The existing order schema has no prep duration or remaining-prep value. Since dispatch begins at READY, ETA currently uses zero remaining prep minutes; this is returned in the ETA payload and documented in `docs/PROGRESS.md`.
+- The demo uses `fetch` with the Authorization header rather than putting the JWT in the URL.
+- No commit or push was made; Aryan asked for a commit message to push himself.
+
+### Test results
+- `npm.cmd test -- --runInBand tests/tracking.test.js`: 4/4 passed.
+- Final `npm.cmd run test:run`: 149/149 passed across 7 suites in 262.893 s (after cleanup hardening).
+- Node syntax checks, demo inline-script syntax check, and `git diff --check` passed.

@@ -7,6 +7,7 @@ const { locationSchema } = require('./schema');
 const { setLocation } = require('./location');
 const { acceptOffer } = require('../dispatch/service');
 const { formatOrder } = require('../orders/service');
+const { publishOrderEvent } = require('../tracking/pubsub');
 const db = require('../../db/index');
 
 const router = express.Router();
@@ -79,7 +80,16 @@ router.post('/:id/offers/:offerId/accept', requireRole('rider'), async (req, res
     }
 
     const updatedOrderRow = await acceptOffer(offerId, riderId);
-    res.json(formatOrder(updatedOrderRow));
+    const updatedOrder = formatOrder(updatedOrderRow);
+    publishOrderEvent(updatedOrder.id, {
+      type: 'status',
+      status: updatedOrder.status,
+      rider_id: updatedOrder.rider_id,
+      updated_at: updatedOrder.updated_at,
+    }).catch((err) => {
+      console.error('Tracking assignment publish failed for order', updatedOrder.id, err.message);
+    });
+    res.json(updatedOrder);
   } catch (err) {
     next(err);
   }

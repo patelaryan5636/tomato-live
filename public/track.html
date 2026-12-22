@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tomato Live · Order tracking</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #242424; }
+    body { max-width: 860px; margin: 32px auto; padding: 0 16px; }
+    h1 { margin-bottom: 8px; }
+    form { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; margin: 20px 0; }
+    input, button { font: inherit; padding: 10px; }
+    button { border: 0; border-radius: 6px; background: #d83a2e; color: white; cursor: pointer; }
+    button.secondary { background: #555; }
+    #state { padding: 10px 0; }
+    #map { width: 100%; background: #f1f5ee; border: 1px solid #d6dfd0; border-radius: 8px; }
+    #events { max-height: 200px; overflow: auto; padding-left: 20px; }
+    .hint { color: #666; font-size: .9rem; }
+    @media (max-width: 650px) { form { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Tomato Live order tracking</h1>
+  <p class="hint">Enter an order ID and a customer, restaurant, assigned-rider, or admin JWT.</p>
+  <form id="connect-form">
+    <input id="order-id" placeholder="Order ID" required>
+    <input id="token" type="password" placeholder="Bearer token" required>
+    <button type="submit">Connect</button>
+    <button id="disconnect" class="secondary" type="button">Disconnect</button>
+  </form>
+  <div id="state" role="status">Not connected</div>
+  <svg id="map" viewBox="0 0 640 300" role="img" aria-label="Rider and order route map">
+    <text x="320" y="150" text-anchor="middle" fill="#687366">Connect to an order to view its route</text>
+  </svg>
+  <h2>Live events</h2>
+  <ol id="events" aria-live="polite"></ol>
+  <script>
+    const form = document.getElementById('connect-form');
+    const stateLine = document.getElementById('state');
+    const eventList = document.getElementById('events');
+    const map = document.getElementById('map');
+    let controller = null;
+    let orderState = null;
+
+    function logEvent(message) {
+      const item = document.createElement('li');
+      item.textContent = `${new Date().toLocaleTimeString()} — ${message}`;
+      eventList.prepend(item);
+    }
+
+    function point(value) {
+      if (!value) return null;
+      const lat = Number(value.lat);
+      const lng = Number(value.lng);
+      return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+    }
+
+    function renderMap() {
+      const pickup = point(orderState && orderState.pickup);
+      const drop = point(orderState && orderState.drop);
+      const rider = point(orderState && orderState.rider_location);
+      const points = [pickup, drop, rider].filter(Boolean);
+      if (!points.length) return;
+
+      const minLat = Math.min(...points.map((p) => p.lat));
+      const maxLat = Math.max(...points.map((p) => p.lat));
+      const minLng = Math.min(...points.map((p) => p.lng));
+      const maxLng = Math.max(...points.map((p) => p.lng));
+      const latRange = Math.max(maxLat - minLat, 0.002);
+      const lngRange = Math.max(maxLng - minLng, 0.002);
+      const project = (p) => ({
+        x: 48 + ((p.lng - minLng) / lngRange) * 544,
+        y: 252 - ((p.lat - minLat) / latRange) * 204,
+      });
+      const pickupXY = pickup && project(pickup);
+      const dropXY = project(drop);
+      const riderXY = rider && project(rider);
+
+      map.innerHTML = `
+        <defs>
+          <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+            <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#dce5d8" stroke-width="1"/>
+          </pattern>
+        </defs>
+        <rect width="640" height="300" fill="url(#grid)"/>
+        ${pickupXY ? `<line x1="${pickupXY.x}" y1="${pickupXY.y}" x2="${dropXY.x}" y2="${dropXY.y}" stroke="#d83a2e" stroke-width="4" stroke-dasharray="8 7"/>` : ''}
+        ${pickupXY ? `<circle cx="${pickupXY.x}" cy="${pickupXY.y}" r="8" fill="#43834a"/><text x="${pickupXY.x + 12}" y="${pickupXY.y - 10}" fill="#242424">Restaurant</text>` : ''}
+        <circle cx="${dropXY.x}" cy="${dropXY.y}" r="9" fill="#333"/>
+        <text x="${dropXY.x + 12}" y="${dropXY.y - 10}" fill="#242424">Drop-off</text>
+        ${riderXY ? `<circle cx="${riderXY.x}" cy="${riderXY.y}" r="10" fill="#d83a2e" stroke="white" stroke-width="3"/><text x="${riderXY.x + 13}" y="${riderXY.y + 20}" fill="#242424">Rider</text>` : ''}
+      `;
+    }
+
+    function handleEvent(type, data) {
+      if (type === 'snapshot') {
+        orderState = data;
+        stateLine.textContent = `Connected · ${data.status} · ETA ${data.eta ? `${data.eta.minutes} min` : 'not available yet'}`;
+      } else if (type === 'status') {
+        orderState.status = data.status;
+        orderState.rider_id = data.rider_id;
+        stateLine.textContent = `Connected · ${data.status}`;
+      } else if (type === 'rider_location') {
+        orderState.rider_location = { lat: data.lat, lng: data.lng };
+      } else if (type === 'eta') {
+        orderState.eta = data.eta;
+        stateLine.textContent = `Connected · ${orderState.status} · ETA ${data.eta ? `${data.eta.minutes} min` : 'not available yet'}`;
+      }
+
+      if (orderState) renderMap();
+      logEvent(`${type}: ${JSON.stringify(data)}`);
+    }
+
+    async function readSse(response) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, boundary).replace(/\r/g, '');
+          buffer = buffer.slice(boundary + 2);
+          if (!frame || frame.startsWith(':')) continue;
+          const lines = frame.split('\n');
+          const type = (lines.find((line) => line.startsWith('event:')) || 'event: message')
+            .slice(6).trim();
+          const data = lines.filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim()).join('\n');
+          if (data) handleEvent(type, JSON.parse(data));
+        }
+      }
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (controller) controller.abort();
+      controller = new AbortController();
+      orderState = null;
+      eventList.replaceChildren();
+      stateLine.textContent = 'Connecting…';
+      const orderId = document.getElementById('order-id').value.trim();
+      const token = document.getElementById('token').value.trim();
+      try {
+        const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/track`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(error.error && error.error.message || `Request failed (${response.status})`);
+        }
+        await readSse(response);
+      } catch (error) {
+        if (error.name !== 'AbortError') stateLine.textContent = `Disconnected · ${error.message}`;
+      }
+    });
+
+    document.getElementById('disconnect').addEventListener('click', () => {
+      if (controller) controller.abort();
+      stateLine.textContent = 'Disconnected';
+    });
+  </script>
+</body>
+</html>

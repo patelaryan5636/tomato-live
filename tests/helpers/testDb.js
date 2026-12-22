@@ -160,6 +160,11 @@ async function teardown() {
     try {
       await activePool.end();
     } finally {
+      const trackingPath = require.resolve('../../src/modules/tracking/pubsub');
+      const trackingModule = require.cache[trackingPath];
+      if (trackingModule) {
+        await trackingModule.exports.closeTrackingSubscriptions();
+      }
       const redisPath = require.resolve('../../src/redis/index');
       const redisModule = require.cache[redisPath];
       if (redisModule && redisModule.exports.status !== 'end') {

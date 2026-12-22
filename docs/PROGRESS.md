@@ -16,7 +16,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | 4 | Payments webhook: HMAC-SHA256, raw body, idempotent | P6 | ✅ Done |
 | 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ✅ Done |
 | 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ✅ Done |
-| — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ⏳ Pending |
+| — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ✅ Done |
 | — | AI Support: tool calls, ownership, fallback template | P8 | ⏳ Pending |
 | — | Admin & Ops: delay report, admin cancel rules | P9 | ⏳ Pending |
 | — | Bonus: surge-aware assignment, batch 2 orders to one rider | P10 | ⏳ Pending |
@@ -146,8 +146,19 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Tracking (P5)
-- **Status:** ⏳ Pending
-- **Pending:** GET /api/orders/:id/track SSE, Redis pub/sub fan-out, snapshot on connect, 15 s heartbeat, ETA formula
+- **Status:** ✅ Done (2026-12-22) — Copilot took over phase 7
+- **Done:**
+  - Added `src/modules/tracking/routes.js`: GET `/api/orders/:id/track` authenticates with the existing Bearer or `?token=` middleware and permits only the order's customer, restaurant, assigned rider, or an admin.
+  - The SSE stream sends a snapshot after subscribing and re-reading the order, then streams `status`, `rider_location`, and `eta` events. It sends a 15-second heartbeat and unsubscribes Redis listeners on disconnect.
+  - Added `src/modules/tracking/pubsub.js`: a shared Redis subscriber fans order-status and rider-location publications out to active streams. Status changes publish after their database transaction; rider assignment and Redis location writes also publish updates.
+  - Added `src/modules/tracking/eta.js`: ETA uses straight-line distance × 1.3 at 20 km/h. READY orders route rider → restaurant → customer; PICKED_UP orders route rider → customer.
+  - Wired the tracking router into production and test apps; added subscriber cleanup to server shutdown and test database teardown.
+  - Added `public/track.html`, a small browser demo that streams with fetch using an Authorization header and draws rider, restaurant, and drop-off markers on a simple SVG map.
+- **Decision / assumption:** The schema has no prep-duration or remaining-prep field. READY orders are dispatched only after food is ready, so this implementation uses 0 remaining prep minutes and includes `prep_remaining_minutes: 0` in the ETA.
+- **Tests:** 4/4 tracking integration tests passed: authorized snapshot and live status, query-token auth plus denial for another customer, ETA reduction after rider movement, and demo-page serving.
+- **Validation:** Final full-suite run passed: 149/149 tests across 7 suites in 262.893 s. JavaScript syntax checks, demo inline-script syntax check, and `git diff --check` passed.
+- **How to test:** `npm.cmd test -- --runInBand tests/tracking.test.js`; full suite: `npm.cmd run test:run`.
+- **Human review:** Pending — Aryan should review the final diff and tracking demo before committing.
 
 ---
 

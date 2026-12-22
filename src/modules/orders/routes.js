@@ -7,6 +7,7 @@ const { createOrderSchema, updateStatusSchema } = require('./schema');
 const { createOrder, getOrder, updateOrderStatus } = require('./service');
 const { enqueueDispatch } = require('../../queue/index');
 const { addToDispatchSet, removeFromDispatchSet } = require('../dispatch/service');
+const { publishOrderEvent } = require('../tracking/pubsub');
 
 const router = express.Router();
 
@@ -84,6 +85,15 @@ router.post('/:id/status', async (req, res, next) => {
       req.user,
       onStatusCommitted
     );
+
+    publishOrderEvent(req.params.id, {
+      type: 'status',
+      status: updated.status,
+      rider_id: updated.rider_id,
+      updated_at: updated.updated_at,
+    }).catch((err) => {
+      console.error('Tracking status publish failed for order', req.params.id, err.message);
+    });
 
     res.json(updated);
   } catch (err) {

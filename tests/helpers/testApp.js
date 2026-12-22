@@ -6,6 +6,7 @@
  */
 function getApp() {
   const express = require('express');
+  const path = require('path');
   const { errorHandler } = require('../../src/middleware/errorHandler');
   const notFound = require('../../src/middleware/notFound');
 
@@ -13,11 +14,13 @@ function getApp() {
   app.set('trust proxy', 1);
   app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
   app.use(express.urlencoded({ extended: false }));
+  app.use(express.static(path.join(__dirname, '../../public')));
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
   app.use('/api/auth',     require('../../src/modules/auth/routes'));
   app.use('/api/orders',   require('../../src/modules/orders/routes'));
+  app.use('/api/orders',   require('../../src/modules/tracking/routes'));
   app.use('/api/riders',   require('../../src/modules/riders/routes'));
   app.use('/api/payments', require('../../src/modules/payments/routes'));
   app.use('/api/eval',     require('../../src/modules/eval/routes'));

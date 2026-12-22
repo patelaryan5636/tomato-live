@@ -48,6 +48,9 @@ app.get('/health', (_req, res) => {
 const swaggerDoc = YAML.load(path.join(__dirname, '../docs/openapi.yaml'));
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDoc));
 
+// Demo page for the tracking SSE endpoint
+app.use(express.static(path.join(__dirname, '../public')));
+
 // ─── API routes ───────────────────────────────────────────────────────────────
 // Phase 1 (P1): auth
 app.use('/api/auth', require('./modules/auth/routes'));
@@ -55,11 +58,11 @@ app.use('/api/auth', require('./modules/auth/routes'));
 // Phase 2: orders (P2)
 app.use('/api/orders', require('./modules/orders/routes'));
 
-// Phase 3: riders (P3) — locations, offers, accept stub
+// Phase 3: riders (P3) — locations, offers, accept
 app.use('/api/riders', require('./modules/riders/routes'));
 
-// Phase 5: tracking SSE (P5)
-// app.use('/api/orders', require('./modules/tracking/routes'));
+// Phase 7: order tracking SSE (P5)
+app.use('/api/orders', require('./modules/tracking/routes'));
 
 // Phase 6: payments webhook (P6)
 app.use('/api/payments', require('./modules/payments/routes'));

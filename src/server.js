@@ -27,6 +27,7 @@ const { sweepOfflineRiders } = require('./modules/riders/location');
 const { startWorker, stopWorker } = require('./modules/dispatch/worker');
 const { startDispatchSweeper, stopDispatchSweeper } = require('./modules/dispatch/sweeper');
 const { rebuildDispatchSet } = require('./modules/dispatch/service');
+const { closeTrackingSubscriptions } = require('./modules/tracking/pubsub');
 
 // ── Offline rider sweeper ─────────────────────────────────────────────────────
 // Runs every SWEEPER_INTERVAL_MS (default 30 s in production, overridable for tests).
@@ -84,6 +85,7 @@ async function start() {
     await stopWorker();
     stopDispatchSweeper();
     server.close(async () => {
+      await closeTrackingSubscriptions();
       await db.pool.end();
       await redis.quit();
       console.log('Clean shutdown complete.');
