@@ -18,3 +18,7 @@ Thumbs.db
 
 # Build output
 dist/
+
+# Test output artifacts (never commit these)
+tests/*.txt
+dispatch_out.txt
