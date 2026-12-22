@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-22 (Prompt 4 payments webhook complete)
+Last updated: 2026-12-22 (Prompt 4 payments webhook + edge case audit complete)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -95,7 +95,12 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
   - Order existence checked with `SELECT … FOR UPDATE` as the first step (before INSERT into webhook_events) to avoid a FK violation returning 500 on unknown order IDs
   - Duplicate events (same event_id): `INSERT ON CONFLICT DO NOTHING` → 0 rows → rollback → return `{duplicate:true}` — the amount-mismatch check never runs for replays, so a forged replay with wrong amount still returns `{received:true,duplicate:true}` (the original valid record already exists in webhook_events)
   - `malformed-sig` case: `v1=` field missing → length mismatch or no-field guard → 401 before any HMAC work
-- **Tests:** 16/16 (payments.test.js): 3 valid, 2 duplicate, 6 signature failures, 2 amount mismatch, 3 accept-gate ✅
+- **Tests:** 22/22 (payments.test.js): 3 valid, 2 duplicate, 6 signature failures, 2 amount mismatch, 3 accept-gate, 6 edge cases ✅
+  - Edge case 1: wrong-amount event rolls back — same event_id re-used with correct amount succeeds
+  - Edge case 2: unknown order_id returns standard 404 envelope, never 500
+  - Edge case 3: unsupported event type returns 200 (or clean 400), never 500; order stays PENDING
+  - Edge case 4: second payment.succeeded with new event_id on already-PAID order — 200, one PAYMENT_RECEIVED log entry only
+  - Edge case 5: signature over compact JSON rejected when pretty-printed body is sent — proves raw body is used
 
 ---
 

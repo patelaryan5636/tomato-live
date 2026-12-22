@@ -181,3 +181,26 @@ Never invent a check. Only log things that actually happened.
 - `req.rawBody` is captured by the global `express.json({ verify: … })` callback already in place from P0 — no separate `express.raw()` route needed.
 - Other event types (not `payment.succeeded`) are acknowledged silently with `{received:true,duplicate:false}` — no error, no DB write.
 - scripts/pay.js reads WEBHOOK_SECRET from .env automatically; BASE_URL can be overridden to target Render.
+
+---
+
+## 2026-12-22 — Prompt 4 edge case audit
+
+### What AI checked
+Reasoned through each of 5 edge cases against the current service.js and routes.js code before writing any tests.
+
+1. **Wrong-amount event must not save event_id**: Confirmed correct — the ROLLBACK in step 3 undoes the INSERT from step 2. Test proves it: wrong amount → 422, then same event_id with correct amount → 200 (not treated as duplicate).
+2. **Unknown order_id never returns 500**: Already fixed in the previous session. The SELECT FOR UPDATE in step 1 throws createError(404) before any FK-violating INSERT. Test proves the error envelope format is correct (has `error.code`, `error.message`, `error.details`).
+3. **Unsupported event type never returns 500**: Routes.js returns `{received:true}` early for `type !== 'payment.succeeded'`. Two sub-cases tested: valid data (→ 200, order stays PENDING) and missing data with unknown type (→ 400 from validation guard). Neither is 500.
+4. **Second payment with new event_id on already-PAID order**: Step 4 has `if (order.payment_status !== 'PAID')` guard. The new event_id gets inserted into webhook_events (it's a different id), the UPDATE is skipped, COMMIT succeeds. Test verifies: 200 returned, payment_status still PAID, exactly 1 PAYMENT_RECEIVED in order_events.
+5. **Re-serialized body rejected**: Routes.js passes `req.rawBody` (raw bytes Express received) to `verifySignature`. If the client signs compact JSON but sends pretty-printed JSON, the bytes differ → HMAC mismatch → 401. Test proves it.
+
+### What broke
+Nothing — all 5 cases passed on first run. Code was already correct for all 5. Tests are added as proof.
+
+### Test results
+- payments.test.js: 22/22 passed (was 16, added 6 edge case tests)
+- orders.test.js:   44/44 passed
+- eval.test.js:     11/11 passed
+- auth.test.js:     19/19 passed
+- Total: 96/96 passed, 0 failed

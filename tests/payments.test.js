@@ -310,3 +310,156 @@ describe('Restaurant accept gate — payment_status must be PAID', () => {
     expect(res.body.error.code).toBe('ORDER_NOT_FOUND');
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 6. Edge cases (prompt 4 audit)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('Webhook edge cases', () => {
+
+  // ── Case 1: wrong-amount event must NOT persist event_id ──────────────────
+
+  test('a wrong-amount event does not save event_id — a later correct event with the same id succeeds', async () => {
+    const orderId = await placeOrder(`ec-amt-rollback-${Date.now()}`);
+    const evtId = `evt_rollback_${Date.now()}`;
+
+    // First call: wrong amount → 422, transaction rolled back
+    const badBody = webhookBody(orderId, 999, evtId);
+    const badRes = await sendWebhook(badBody);
+    expect(badRes.status).toBe(422);
+    expect(badRes.body.error.code).toBe('AMOUNT_MISMATCH');
+
+    // Prove the event_id was NOT saved
+    const { rows: before } = await testDb.query(
+      'SELECT COUNT(*) FROM webhook_events WHERE event_id = $1', [evtId]
+    );
+    expect(parseInt(before[0].count)).toBe(0);
+
+    // Second call: same event_id, correct amount → must succeed (not treated as duplicate)
+    const goodBody = webhookBody(orderId, 200, evtId);
+    const goodRes = await sendWebhook(goodBody);
+    expect(goodRes.status).toBe(200);
+    expect(goodRes.body.received).toBe(true);
+    expect(goodRes.body.duplicate).toBe(false);
+
+    // Order is now PAID
+    const { rows: order } = await testDb.query(
+      'SELECT payment_status FROM orders WHERE id = $1', [orderId]
+    );
+    expect(order[0].payment_status).toBe('PAID');
+  });
+
+  // ── Case 2: unknown order_id returns standard 404, never 500 ─────────────
+
+  test('unknown order_id: response is standard error envelope, not 500', async () => {
+    const body = webhookBody('00000000-0000-0000-0000-000000000099', 200);
+    const res = await sendWebhook(body);
+
+    // Must be 404 in the standard error format
+    expect(res.status).toBe(404);
+    expect(res.body).toHaveProperty('error');
+    expect(res.body.error).toHaveProperty('code');
+    expect(res.body.error).toHaveProperty('message');
+    expect(res.body.error).toHaveProperty('details');
+    expect(res.status).not.toBe(500);
+  });
+
+  // ── Case 3: unsupported event type returns 200 or clean 4xx, never 500 ───
+
+  test('unsupported event type with valid data returns 200 and does nothing', async () => {
+    const orderId = await placeOrder(`ec-type-${Date.now()}`);
+    const body = JSON.stringify({
+      id:   `evt_unsupported_${Date.now()}`,
+      type: 'refund.issued',
+      data: { order_id: orderId, amount: 200 },
+    });
+    const res = await sendWebhook(body);
+
+    // Must be 200, not 500
+    expect(res.status).toBe(200);
+    expect(res.status).not.toBe(500);
+    expect(res.body.received).toBe(true);
+
+    // Order must remain PENDING — nothing was written
+    const { rows } = await testDb.query(
+      'SELECT payment_status FROM orders WHERE id = $1', [orderId]
+    );
+    expect(rows[0].payment_status).toBe('PENDING');
+  });
+
+  test('unsupported event type with missing data fields returns 400 or 200, never 500', async () => {
+    // type is unknown AND data is missing — should hit the validation guard (400)
+    const body = JSON.stringify({
+      id:   `evt_nodatatype_${Date.now()}`,
+      type: 'unknown.event',
+      data: {},          // no order_id, no amount
+    });
+    const res = await sendWebhook(body);
+
+    // 400 (validation guard) is acceptable; 500 is not
+    expect([200, 400]).toContain(res.status);
+    expect(res.status).not.toBe(500);
+    // If it's an error response it must be in the standard envelope
+    if (res.status !== 200) {
+      expect(res.body).toHaveProperty('error');
+      expect(res.body.error).toHaveProperty('code');
+    }
+  });
+
+  // ── Case 4: second payment.succeeded (different event_id) on already-PAID order ──
+
+  test('second payment.succeeded with a new event_id on an already-PAID order: returns 200, payment_status stays PAID, no second PAYMENT_RECEIVED event logged', async () => {
+    const orderId = await placeOrder(`ec-double-pay-${Date.now()}`);
+
+    // First payment: succeeds
+    const firstEvtId = `evt_first_${Date.now()}`;
+    const firstBody = webhookBody(orderId, 200, firstEvtId);
+    const firstRes = await sendWebhook(firstBody);
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.body.duplicate).toBe(false);
+
+    // Second payment: different event_id, same amount
+    const secondEvtId = `evt_second_${Date.now() + 1}`;
+    const secondBody = webhookBody(orderId, 200, secondEvtId);
+    const secondRes = await sendWebhook(secondBody);
+
+    // Must succeed cleanly — not 500
+    expect(secondRes.status).toBe(200);
+    expect(secondRes.status).not.toBe(500);
+    expect(secondRes.body.received).toBe(true);
+
+    // payment_status must still be PAID
+    const { rows: orderRow } = await testDb.query(
+      'SELECT payment_status FROM orders WHERE id = $1', [orderId]
+    );
+    expect(orderRow[0].payment_status).toBe('PAID');
+
+    // Exactly ONE PAYMENT_RECEIVED event in the log (no double-write)
+    const { rows: events } = await testDb.query(
+      `SELECT COUNT(*) FROM order_events WHERE order_id = $1 AND event = 'PAYMENT_RECEIVED'`,
+      [orderId]
+    );
+    expect(parseInt(events[0].count)).toBe(1);
+  });
+
+  // ── Case 5: re-serialized body (different spacing) is rejected ────────────
+
+  test('signature computed over compact JSON is rejected when server receives pretty-printed JSON', async () => {
+    const orderId = await placeOrder(`ec-spacing-${Date.now()}`);
+
+    // Compact body — this is what we sign
+    const compactBody = webhookBody(orderId, 200);
+
+    // Pretty-printed body — same data, different bytes — this is what we send
+    const prettyBody = JSON.stringify(JSON.parse(compactBody), null, 2);
+
+    // Sign the compact body, send the pretty body
+    const sigOnCompact = sign(compactBody);
+    const res = await sendWebhook(prettyBody, sigOnCompact);
+
+    // The raw bytes differ, so the HMAC won't match → 401
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('INVALID_SIGNATURE');
+  });
+
+});
