@@ -11,7 +11,8 @@ const router = express.Router();
 
 const supportLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: 60,
+  keyGenerator: (req) => req.user.id,
   standardHeaders: true,
   legacyHeaders: false,
   handler: rateLimitHandler,
@@ -19,9 +20,9 @@ const supportLimiter = rateLimit({
 
 router.post(
   '/ask',
-  supportLimiter,
   authenticate,
   requireRole('customer'),
+  supportLimiter,
   async (req, res, next) => {
     try {
       const { order_id: orderId, question } = askSchema.parse(req.body);

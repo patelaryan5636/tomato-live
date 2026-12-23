@@ -372,3 +372,43 @@ describe('GET /api/admin/delays', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe('POST /api/support/ask rate limit', () => {
+  test('allows 60 requests per authenticated user and isolates users', async () => {
+    const suffix = Date.now();
+    const limitedCustomer = await registerActor(`support-limit-${suffix}`, 'customer');
+    const secondCustomer = await registerActor(`support-limit-other-${suffix}`, 'customer');
+    const clientIp = `203.0.113.${Math.floor(Math.random() * 200) + 1}`;
+
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const response = await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${limitedCustomer.token}`)
+        .set('X-Forwarded-For', clientIp)
+        .send({});
+      expect(response.status).toBe(400);
+    }
+
+    const limited = await request(app)
+      .post('/api/support/ask')
+      .set('Authorization', `Bearer ${limitedCustomer.token}`)
+      .set('X-Forwarded-For', clientIp)
+      .send({});
+    expect(limited.status).toBe(429);
+    expect(limited.headers['retry-after']).toMatch(/^\d+$/);
+    expect(limited.body).toEqual({
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many requests, please try again later',
+        details: [],
+      },
+    });
+
+    const separateUser = await request(app)
+      .post('/api/support/ask')
+      .set('Authorization', `Bearer ${secondCustomer.token}`)
+      .set('X-Forwarded-For', clientIp)
+      .send({});
+    expect(separateUser.status).toBe(400);
+  });
+});

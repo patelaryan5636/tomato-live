@@ -60,11 +60,13 @@ or if any created order is not delivered before the drain period ends.
 
 ## Bonus feature live checks
 
-- **Rate limiting:** Make more than 20 login or registration requests from the
-  same IP within 15 minutes (or exceed the support-question limit). The
-  response is `429` with a `Retry-After` header and the standard `error` body.
-  Order, location, offers, accept, status, webhook, and tracking routes are not
-  rate limited.
+- **Rate limiting:** Login allows 30 failed attempts per IP per 15 minutes;
+  successful logins do not count. To trigger `429`, send **31 wrong-password
+  login attempts** from the same IP within 15 minutes. Registration allows 300
+  requests per IP per 15 minutes (the 301st is limited). Support allows 60
+  requests per authenticated user per 15 minutes (the 61st is limited). A
+  `429` includes `Retry-After` and the standard `error` body. Order, location,
+  offers, accept, status, webhook, and tracking routes are not rate limited.
 - **Surge assignment:** With an admin token, call
   `GET /api/admin/bonus-status` to see enabled features plus the current
   `surge_level`, waiting-order count, free online rider count, and search

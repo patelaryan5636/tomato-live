@@ -8,18 +8,25 @@ const rateLimitHandler = require('../../middleware/rateLimitHandler');
 
 const router = express.Router();
 
-// Rate limit ONLY on auth endpoints — 20 req/15 min per IP
-// The spec says: "Rate limit ONLY login, register and support/ask"
-const authLimiter = rateLimit({
+const registerLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitHandler,
+});
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   handler: rateLimitHandler,
 });
 
 // POST /api/auth/register
-router.post('/register', authLimiter, async (req, res, next) => {
+router.post('/register', registerLimiter, async (req, res, next) => {
   try {
     const data = registerSchema.parse(req.body);
     const result = await register(data);
@@ -30,7 +37,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
 });
 
 // POST /api/auth/login
-router.post('/login', authLimiter, async (req, res, next) => {
+router.post('/login', loginLimiter, async (req, res, next) => {
   try {
     const data = loginSchema.parse(req.body);
     const result = await login(data.email, data.password);

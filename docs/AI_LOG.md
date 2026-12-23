@@ -476,3 +476,23 @@ Sample errors:
 
 ### Human checked
 - Pending — Aryan should review the live surge thresholds, batching rules, and final docs/code diff.
+
+## 2026-12-23 — Judge-safe rate-limit thresholds
+
+### What AI did
+- Split auth throttling: login is capped at 30 requests per IP per 15 minutes with successful responses skipped; registration is capped at 300 per IP per 15 minutes.
+- Changed support throttling to 60 requests per authenticated customer per 15 minutes and moved authentication/role checks ahead of its limiter.
+- Kept the shared 429 error envelope and `Retry-After` header behavior.
+- Updated README and progress instructions: 31 wrong-password logins from one IP within 15 minutes trigger the login 429; successful logins do not count.
+- Added tests for the exact failed-login threshold, 301st registration request, 61st support request, support per-user isolation, 429 shape/header, and unmetered endpoints.
+
+### What broke
+- No implementation or test failures in targeted auth/support validation.
+
+### Validation
+- `npm.cmd test -- --runInBand tests/auth.test.js tests/support.test.js`: 41/41 passed.
+- `npm.cmd run test:run`: 188/188 passed across 9 suites in 207.639 s, including dispatch race tests.
+- `git diff --check` and changed-JavaScript syntax checks passed.
+
+### Human checked
+- Pending — Aryan should review the revised thresholds and judge instructions.

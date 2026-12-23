@@ -102,6 +102,22 @@ describe('POST /api/auth/register', () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
+
+  test('register limiter returns 429 on request 301 within 15 minutes', async () => {
+    const clientIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+    let response;
+    for (let attempt = 0; attempt < 301; attempt += 1) {
+      response = await request(app)
+        .post('/api/auth/register')
+        .set('X-Forwarded-For', clientIp)
+        .send({});
+    }
+
+    expect(response.status).toBe(429);
+    expect(response.headers['retry-after']).toMatch(/^\d+$/);
+    expect(response.body.error.code).toBe('RATE_LIMITED');
+    expect(response.body.error.details).toEqual([]);
+  });
 });
 
 // ─── POST /api/auth/login ─────────────────────────────────────────────────────
@@ -117,15 +133,26 @@ describe('POST /api/auth/login', () => {
   });
 
   describe('rate limit response contract', () => {
-    test('login limiter returns Retry-After and the standard 429 error envelope', async () => {
+    test('31 failed logins trigger 429; successful logins do not count', async () => {
       const clientIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+      const successful = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', clientIp)
+        .send({ email, password });
+      expect(successful.status).toBe(200);
+
       let response;
-      for (let attempt = 0; attempt < 21; attempt += 1) {
+      for (let attempt = 0; attempt < 30; attempt += 1) {
         response = await request(app)
           .post('/api/auth/login')
           .set('X-Forwarded-For', clientIp)
-          .send({});
+          .send({ email, password: 'wrong-password' });
+        expect(response.status).toBe(401);
       }
+      response = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', clientIp)
+        .send({ email, password: 'wrong-password' });
 
       expect(response.status).toBe(429);
       expect(response.headers['retry-after']).toMatch(/^\d+$/);
@@ -150,7 +177,7 @@ describe('POST /api/auth/login', () => {
         const unmeteredResponse = await unmeteredRequest.set('X-Forwarded-For', clientIp);
         expect(unmeteredResponse.status).not.toBe(429);
       }
-    });
+  });
   });
 
   test('returns 200 with token on correct credentials', async () => {
