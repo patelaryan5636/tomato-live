@@ -14,6 +14,7 @@
 const redis = require('../../redis/index');
 const { enqueueDispatch } = require('../../queue/index');
 const { PENDING_DISPATCH_KEY } = require('./service');
+const { DISPATCH_ROUNDS_KEY } = require('../../queue/index');
 
 const SWEEPER_INTERVAL_MS = parseInt(process.env.DISPATCH_SWEEPER_MS, 10) || 5_000;
 
@@ -23,10 +24,11 @@ async function sweepDispatchPending() {
   const members = await redis.smembers(PENDING_DISPATCH_KEY);
   if (members.length === 0) return; // nothing to do — Neon stays asleep
 
-  for (const orderId of members) {
-    await enqueueDispatch(orderId, 0);
+  const rounds = await redis.hmget(DISPATCH_ROUNDS_KEY, ...members);
+  for (let index = 0; index < members.length; index += 1) {
+    await enqueueDispatch(members[index], Number(rounds[index]) || 0);
   }
-  console.log(`Dispatch sweeper re-queued ${members.length} order(s)`);
+  console.log(`Dispatch sweeper checked ${members.length} pending order(s)`);
 }
 
 function startDispatchSweeper() {

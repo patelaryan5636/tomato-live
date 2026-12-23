@@ -9,6 +9,7 @@
  */
 
 const env = require('../config/env');
+const DISPATCH_ROUNDS_KEY = 'dispatch:rounds';
 
 // ── Test stubs ────────────────────────────────────────────────────────────────
 if (process.env.NODE_ENV === 'test') {
@@ -17,6 +18,7 @@ if (process.env.NODE_ENV === 'test') {
     queueConn:       null,
     enqueueDispatch: async () => {},
     scheduleExpiry:  async () => {},
+    DISPATCH_ROUNDS_KEY,
   };
 } else {
   // ── Production / development ───────────────────────────────────────────────
@@ -43,10 +45,15 @@ if (process.env.NODE_ENV === 'test') {
   });
 
   async function enqueueDispatch(orderId, attemptRound = 0) {
-    await dispatchQueue.add(
+    await queueConn.hset(DISPATCH_ROUNDS_KEY, orderId, attemptRound);
+    return dispatchQueue.add(
       'offer-order',
       { orderId, attemptRound },
-      { jobId: `dispatch:${orderId}:r${attemptRound}:${Date.now()}` }
+      {
+        jobId: `dispatch-${orderId}-r${attemptRound}`,
+        removeOnComplete: true,
+        removeOnFail: true,
+      }
     );
   }
 
@@ -54,9 +61,15 @@ if (process.env.NODE_ENV === 'test') {
     await dispatchQueue.add(
       'expire-offer',
       { orderId, offerId, attemptRound },
-      { delay: 30_000, jobId: `expire:${offerId}` }
+      { delay: 30_000, jobId: `expire-${offerId}` }
     );
   }
 
-  module.exports = { dispatchQueue, queueConn, enqueueDispatch, scheduleExpiry };
+  module.exports = {
+    dispatchQueue,
+    queueConn,
+    enqueueDispatch,
+    scheduleExpiry,
+    DISPATCH_ROUNDS_KEY,
+  };
 }

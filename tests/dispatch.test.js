@@ -17,7 +17,9 @@ let app;
 let redis;
 
 let tryCreateOffer, acceptOffer, addToDispatchSet,
-    removeFromDispatchSet, rebuildDispatchSet, PENDING_DISPATCH_KEY;
+    removeFromDispatchSet, rebuildDispatchSet, PENDING_DISPATCH_KEY,
+    DISPATCH_ROUNDS_KEY;
+let sweepDispatchPending, enqueueDispatchSpy;
 
 let customerId, restaurantId, rider1Id, rider2Id;
 let rider1Token, rider2Token, restaurantToken;
@@ -32,8 +34,12 @@ beforeAll(async () => {
 
   // Load after DB patch
   ({ tryCreateOffer, acceptOffer, addToDispatchSet,
-     removeFromDispatchSet, rebuildDispatchSet, PENDING_DISPATCH_KEY }
+     removeFromDispatchSet, rebuildDispatchSet, PENDING_DISPATCH_KEY,
+     DISPATCH_ROUNDS_KEY }
     = require('../src/modules/dispatch/service'));
+  const queue = require('../src/queue/index');
+  enqueueDispatchSpy = jest.spyOn(queue, 'enqueueDispatch').mockResolvedValue();
+  ({ sweepDispatchPending } = require('../src/modules/dispatch/sweeper'));
 
   let r;
   r = await request(app).post('/api/auth/register').send({
@@ -66,10 +72,11 @@ afterAll(async () => {
     if (redis) {
       await redis.del('riders:geo');
       await redis.del('riders:lastseen');
-      await redis.del(PENDING_DISPATCH_KEY);
+      await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
     }
   } finally {
     try {
+      if (enqueueDispatchSpy) enqueueDispatchSpy.mockRestore();
       await testRedis.disconnect();
     } finally {
       await testDb.teardown();
@@ -487,16 +494,31 @@ describe('dispatch:pending safety-net set', () => {
   }, 180000);
 
   test('empty safety-net sweep does not query Postgres', async () => {
-    const { sweepDispatchPending } = require('../src/modules/dispatch/sweeper');
     const db = require('../src/db/index');
     await redis.del(PENDING_DISPATCH_KEY);
+    await redis.del(DISPATCH_ROUNDS_KEY);
+    enqueueDispatchSpy.mockClear();
     const query = jest.spyOn(db, 'query');
     try {
       await sweepDispatchPending();
       expect(query).not.toHaveBeenCalled();
+      expect(enqueueDispatchSpy).not.toHaveBeenCalled();
     } finally {
       query.mockRestore();
     }
+  }, 180000);
+
+  test('safety-net reuses each order current round when re-enqueueing', async () => {
+    const orderId = `pending-${Date.now()}`;
+    await redis.sadd(PENDING_DISPATCH_KEY, orderId);
+    await redis.hset(DISPATCH_ROUNDS_KEY, orderId, 3);
+    enqueueDispatchSpy.mockClear();
+
+    await sweepDispatchPending();
+
+    expect(enqueueDispatchSpy).toHaveBeenCalledTimes(1);
+    expect(enqueueDispatchSpy).toHaveBeenCalledWith(orderId, 3);
+    await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
   }, 180000);
 
   test('startup rebuild restores waiting orders but omits live offers', async () => {
@@ -512,7 +534,9 @@ describe('dispatch:pending safety-net set', () => {
     expect(members).toContain(waitingOrderId);
     expect(members).not.toContain(offeredOrderId);
     expect(members).not.toContain('stale-order');
-    await redis.del(PENDING_DISPATCH_KEY);
+    expect(await redis.hget(DISPATCH_ROUNDS_KEY, waitingOrderId)).toBe('0');
+    expect(await redis.hget(DISPATCH_ROUNDS_KEY, offeredOrderId)).toBeNull();
+    await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
     await testDb.query(`UPDATE offers SET status = 'EXPIRED' WHERE order_id = $1`, [offeredOrderId]);
   }, 180000);
 
@@ -524,6 +548,7 @@ describe('dispatch:pending safety-net set', () => {
     await acceptOffer(offerId, rider1Id);
 
     expect(await redis.smembers(PENDING_DISPATCH_KEY)).not.toContain(orderId);
+    expect(await redis.hget(DISPATCH_ROUNDS_KEY, orderId)).toBeNull();
 
     await resetRider(rider1Id);
     await testDb.query(`UPDATE orders SET rider_id = NULL WHERE id = $1`, [orderId]);

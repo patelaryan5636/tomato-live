@@ -21,69 +21,69 @@ async function seedActors({ riders, restaurants, customers, near, rider_capacity
   const evalPassword = 'eval-' + crypto.randomBytes(8).toString('hex');
   const passwordHash = await bcrypt.hash(evalPassword, SALT_ROUNDS);
 
-  const riderRows = [];
-  const restaurantRows = [];
-  const customerRows = [];
+  const actors = {
+    riders: [],
+    restaurants: [],
+    customers: [],
+  };
+  const actorByEmail = new Map();
+
+  function prepareActors(role, count, label) {
+    const records = [];
+    for (let i = 0; i < count; i++) {
+      const email = `eval-${role}-${Date.now()}-${i}-${crypto.randomBytes(4).toString('hex')}@eval.test`;
+      const actor = {
+        email,
+        role,
+        name: `Eval ${label} ${i + 1}`,
+      };
+      records.push(actor);
+      actorByEmail.set(email, actor);
+    }
+    return records;
+  }
+
+  actors.riders = prepareActors('rider', riders, 'Rider');
+  actors.restaurants = prepareActors('restaurant', restaurants, 'Restaurant');
+  actors.customers = prepareActors('customer', customers, 'Customer');
+  const actorRecords = [
+    ...actors.riders,
+    ...actors.restaurants,
+    ...actors.customers,
+  ];
 
   const client = await db.connect();
   try {
     await client.query('BEGIN');
 
-    // ── Riders ───────────────────────────────────────────────────────────────
-    for (let i = 0; i < riders; i++) {
-      const email = `eval-rider-${Date.now()}-${i}-${crypto.randomBytes(4).toString('hex')}@eval.test`;
-      const name = `Eval Rider ${i + 1}`;
+    const { rows: insertedUsers } = await client.query(
+      `INSERT INTO users (email, password_hash, role, name, lat, lng)
+       SELECT actor.email, $4, actor.role, actor.name, $5, $6
+       FROM unnest($1::text[], $2::text[], $3::text[])
+         AS actor(email, role, name)
+       RETURNING id, email, role`,
+      [
+        actorRecords.map((actor) => actor.email),
+        actorRecords.map((actor) => actor.role),
+        actorRecords.map((actor) => actor.name),
+        passwordHash,
+        near.lat,
+        near.lng,
+      ]
+    );
 
-      const { rows } = await client.query(
-        `INSERT INTO users (email, password_hash, role, name, lat, lng)
-         VALUES ($1, $2, 'rider', $3, $4, $5)
-         RETURNING id`,
-        [email, passwordHash, name, near.lat, near.lng]
-      );
-      const userId = rows[0].id;
-
-      await client.query(
-        `INSERT INTO riders (id, capacity, active_count) VALUES ($1, $2, 0)`,
-        [userId, rider_capacity]
-      );
-
-      const token = signEvalToken({ id: userId, role: 'rider' });
-      riderRows.push({ id: userId, token, capacity: rider_capacity });
+    for (const user of insertedUsers) {
+      const actor = actorByEmail.get(user.email);
+      actor.id = user.id;
+      actor.token = signEvalToken({ id: user.id, role: user.role });
     }
 
-    // ── Restaurants ──────────────────────────────────────────────────────────
-    for (let i = 0; i < restaurants; i++) {
-      const email = `eval-restaurant-${Date.now()}-${i}-${crypto.randomBytes(4).toString('hex')}@eval.test`;
-      const name = `Eval Restaurant ${i + 1}`;
-
-      const { rows } = await client.query(
-        `INSERT INTO users (email, password_hash, role, name, lat, lng)
-         VALUES ($1, $2, 'restaurant', $3, $4, $5)
-         RETURNING id`,
-        [email, passwordHash, name, near.lat, near.lng]
-      );
-      const userId = rows[0].id;
-
-      const token = signEvalToken({ id: userId, role: 'restaurant' });
-      restaurantRows.push({ id: userId, token });
-    }
-
-    // ── Customers ─────────────────────────────────────────────────────────────
-    for (let i = 0; i < customers; i++) {
-      const email = `eval-customer-${Date.now()}-${i}-${crypto.randomBytes(4).toString('hex')}@eval.test`;
-      const name = `Eval Customer ${i + 1}`;
-
-      const { rows } = await client.query(
-        `INSERT INTO users (email, password_hash, role, name, lat, lng)
-         VALUES ($1, $2, 'customer', $3, $4, $5)
-         RETURNING id`,
-        [email, passwordHash, name, near.lat, near.lng]
-      );
-      const userId = rows[0].id;
-
-      const token = signEvalToken({ id: userId, role: 'customer' });
-      customerRows.push({ id: userId, token });
-    }
+    await client.query(
+      `INSERT INTO riders (id, capacity, active_count)
+       SELECT rider_id, $2, 0
+       FROM unnest($1::uuid[]) AS rider(rider_id)`,
+      [actors.riders.map((rider) => rider.id), rider_capacity]
+    );
 
     await client.query('COMMIT');
   } catch (err) {
@@ -93,7 +93,11 @@ async function seedActors({ riders, restaurants, customers, near, rider_capacity
     client.release();
   }
 
-  return { riders: riderRows, restaurants: restaurantRows, customers: customerRows };
+  return {
+    riders: actors.riders.map(({ id, token }) => ({ id, token, capacity: rider_capacity })),
+    restaurants: actors.restaurants.map(({ id, token }) => ({ id, token })),
+    customers: actors.customers.map(({ id, token }) => ({ id, token })),
+  };
 }
 
 module.exports = { seedActors };

@@ -56,15 +56,16 @@ async function processJob(job) {
         return;
 
       case 'NO_RIDER':
-        // Nobody nearby — retry in a few seconds
+        // Nobody nearby — retry in a fresh round after a short cooldown.
         console.log(`Dispatch: no rider found for ${orderId}, retrying in ${RETRY_DELAY_MS}ms`);
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-        await enqueueDispatch(orderId, attemptRound);
+        await enqueueDispatch(orderId, attemptRound + 1);
         return;
 
       case 'ALL_TRIED':
-        // All candidates offered — start fresh round so they're all eligible again
+        // All candidates were tried — cool down before starting another round.
         console.log(`Dispatch: all riders tried for ${orderId}, starting new round`);
+        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
         await enqueueDispatch(orderId, attemptRound + 1);
         return;
 

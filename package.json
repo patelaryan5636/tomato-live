@@ -8,7 +8,8 @@
     "dev": "node --watch src/server.js",
     "test": "jest --forceExit --detectOpenHandles",
     "test:run": "jest --forceExit --detectOpenHandles --runInBand",
-    "migrate": "node src/db/migrate.js"
+    "migrate": "node src/db/migrate.js",
+    "simulate": "node scripts/simulate.js"
   },
   "engines": {
     "node": ">=20.0.0"

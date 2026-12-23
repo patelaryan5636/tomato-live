@@ -16,7 +16,10 @@
 const db    = require('../../db/index');
 const redis = require('../../redis/index');
 const { findNearbyRiders } = require('../riders/location');
-const { scheduleExpiry }   = require('../../queue/index');
+const {
+  scheduleExpiry,
+  DISPATCH_ROUNDS_KEY,
+} = require('../../queue/index');
 const { createError }      = require('../../middleware/errorHandler');
 const env   = require('../../config/env');
 
@@ -28,7 +31,10 @@ async function addToDispatchSet(orderId) {
   await redis.sadd(PENDING_DISPATCH_KEY, orderId);
 }
 async function removeFromDispatchSet(orderId) {
-  await redis.srem(PENDING_DISPATCH_KEY, orderId);
+  await Promise.all([
+    redis.srem(PENDING_DISPATCH_KEY, orderId),
+    redis.hdel(DISPATCH_ROUNDS_KEY, orderId),
+  ]);
 }
 async function getDispatchPending() {
   return redis.smembers(PENDING_DISPATCH_KEY);
@@ -47,9 +53,13 @@ async function rebuildDispatchSet() {
            AND f.expires_at > now()
        )`
   );
-  await redis.del(PENDING_DISPATCH_KEY);
+  await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
   if (rows.length === 0) return;
-  await redis.sadd(PENDING_DISPATCH_KEY, ...rows.map((r) => r.id));
+  const rounds = rows.flatMap((row) => [row.id, 0]);
+  await Promise.all([
+    redis.sadd(PENDING_DISPATCH_KEY, ...rows.map((row) => row.id)),
+    redis.hset(DISPATCH_ROUNDS_KEY, ...rounds),
+  ]);
   console.log(`Dispatch set rebuilt: ${rows.length} order(s) pending`);
 }
 
@@ -316,4 +326,5 @@ module.exports = {
   getDispatchPending,
   rebuildDispatchSet,
   PENDING_DISPATCH_KEY,
+  DISPATCH_ROUNDS_KEY,
 };

@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-22 (Prompt 8 AI support complete)
+Last updated: 2026-12-23 (P11 full-scale simulation and complete test suite passed)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -20,7 +20,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | 8 | AI Support: tool calls, ownership, fallback template | P8 | ✅ Done |
 | — | Admin & Ops: delay report, admin cancel rules | P9 | ⏳ Pending |
 | — | Bonus: surge-aware assignment, batch 2 orders to one rider | P10 | ⏳ Pending |
-| — | Tests & Simulator: race tests, 200-order/100-rider script, README | P11 | ⏳ Pending |
+| 9 | API load simulator and README usage | P11 | ✅ Implemented and full-scale validated |
 
 ---
 
@@ -139,7 +139,9 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 - **Validation:**
   - `tests/dispatch.test.js`: 24/24 passed.
   - Both race tests run three times: all six race executions passed. 50 accepts logged 3.666 s, 3.626 s, and 3.738 s; the 20-order capacity test passed each time.
+  - After the P11 queue changes, repeated both races three more times: all six executions passed; 50-accept runs logged 3.722 s, 3.779 s, and 3.642 s, and the 20-order/capacity-2 test passed each time.
   - Full suite: 145/145 tests passed across 6 suites in 146.081 s.
+  - Final full suite after P11 queue changes: 170/170 tests passed across 9 suites; cleanup completed with no reported pool leaks or open Redis handles.
   - Workflow YAML and JavaScript syntax checks passed; no database pool leaks or open Redis handles were reported.
 - **How to test:** `npm.cmd test -- --runInBand`; repeat both races with `npm.cmd test -- --runInBand tests/dispatch.test.js --testNamePattern="50 concurrent accepts|20 orders assigned"`.
 
@@ -189,5 +191,17 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Tests & Simulator (P11)
-- **Status:** ⏳ Pending
-- **Pending:** dispatch race integration tests, 200-order/100-rider simulator script, README
+- **Status:** ✅ Implemented and full-scale validated
+- **Done:**
+  - Added `scripts/simulate.js` and `npm run simulate`. Defaults are 100 riders, 300 orders over two minutes, rider capacity 2, and 10% first-offer ignores to exercise offer expiry and re-dispatch.
+  - Added configurable order pacing/concurrency, rider offer polling (5 s default), location updates, request timeouts, drain duration, and ignore rate.
+  - Simulator creates actors and orders through the API, signs payment webhooks, advances restaurant/order states, accepts and delivers offers, and reports assignment/capacity observations and error counts without database access.
+  - Added a README with local and live-link usage, pacing controls, and a warning that seeded actors/orders persist.
+  - Batched eval actor inserts so setup avoids hundreds of sequential database round trips.
+  - Changed BullMQ job IDs to hyphen delimiters because BullMQ rejects colons in custom job IDs.
+  - Ensured intentionally ignored offer IDs stay ignored until expiry, so later re-dispatches can be accepted.
+  - Fixed the dispatch queue storm found under load: safety-net sweeps now reuse each order's current round, stable order/round job IDs deduplicate repeated enqueue attempts, and no-rider/all-tried retries pause before advancing rounds.
+- **Earlier failed runs and correction:** The first reported run delivered only 72/300 and encountered 43 HTTP 500 errors, while a later run delivered 101/300 without API errors and left 6,978 waiting dispatch jobs. The simulator now fails on API errors or incomplete delivery; the queue backlog was traced to repeated safety-net enqueues, not a simulator success check.
+- **Successful full-scale run:** User confirmed the configured remote Redis is dedicated to testing. Using a fresh isolated test database schema, ran 100 riders and 300 orders over 2 minutes, then allowed a 180-second drain. Created/fetched 300; assigned/delivered 300; 0 undelivered; 0 double assignments; 0 capacity violations; 30 intentionally ignored offers; no API errors; average assignment 18.77 s and p95 54.97 s.
+- **Database verification:** Found 300 `DELIVERED` orders and 30 `EXPIRED` offers, confirming intentionally ignored offers expired and were re-dispatched.
+- **Validation:** Full suite passed 170/170 tests across 9 suites in 157.958 s. Both dispatch race tests then passed in three total repetitions: 50-accept runs logged 3.722 s, 3.779 s, and 3.642 s; all three 20-order/capacity-2 runs passed. Simulator/eval and dispatch targeted suites passed earlier; simulator help and JavaScript syntax checks passed. The simulator exits unsuccessfully on API errors, incomplete creation/readback/delivery, double assignments, or capacity violations.

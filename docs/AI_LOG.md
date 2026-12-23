@@ -367,3 +367,63 @@ Nothing — all 5 cases passed on first run. Code was already correct for all 5.
 
 ### Model choice
 - `LLM_MODEL=gemini-3.5-flash-lite` (configured Gemini Flash-Lite model; verified against the current endpoint).
+
+## 2026-12-23 — Phase 9 Simulator
+
+### What AI did
+- Added `scripts/simulate.js` to seed eval actors, post rider locations, create idempotent orders, sign payment webhooks, move restaurant/order state forward, poll and accept offers, and deliver orders.
+- Added configurable load pacing and API-only reporting for assignments, observed active rider capacity, assignment latency, and errors. The default offer poll interval is 5 seconds to reduce request pressure on free hosting.
+- Added the `simulate` npm script and README instructions for local and live-link runs, including the persistent test-data warning.
+- Batched actor creation because the initial 210-actor setup exceeded the script's initial 10-second request timeout when the eval endpoint performed hundreds of sequential SQL queries.
+- Changed BullMQ job IDs from colon-delimited to hyphen-delimited after the local run exposed BullMQ's `Custom Id cannot contain :` rejection.
+- Corrected ignored-offer tracking to ignore a specific offer ID until expiry; the first implementation ignored only one poll and then accepted that same offer.
+- Updated `docs/PROGRESS.md` with actual run results and the Redis request-quota limitation.
+
+### What the human checked
+- The user authorized running the local API against the configured remote test services. The user has not yet reviewed the code diff.
+
+### What broke
+- PowerShell blocked `npm` because its script execution policy disallows `npm.ps1`; invoking `npm.cmd` worked.
+- Initial simulation reported zero assignments because BullMQ rejected dispatch and expiry job IDs containing `:`. Changed them to hyphen-delimited IDs.
+- The corrected run reached the Upstash 500,000-request limit and returned HTTP 500 errors. The quota prevented a clean full-load validation and prevented confirming offer expiry/re-dispatch in that run.
+
+### Validation
+- `tests/eval.test.js`: 11/11 passed after batching eval actor inserts.
+- `node --check` passed for the simulator, eval actor service, and queue module.
+- `npm.cmd run simulate -- --help` passed and showed the supported flags.
+- `git diff --check` passed.
+- Local API run command: `npm.cmd run simulate -- --base-url http://localhost:3000 --riders 100 --orders 300 --minutes 2`.
+
+### Actual simulator output
+```text
+Simulation results
+Orders created: 300
+Assigned: 72
+Delivered: 72
+Double assignments: 0
+Capacity violations: 0
+Average assignment time: 98.72 s
+p95 assignment time: 150.48 s
+Error count by status code: 500=43
+Offers deliberately ignored: 8
+Sample errors:
+  500: An unexpected error occurred
+  500: An unexpected error occurred
+  500: An unexpected error occurred
+```
+
+### P11 follow-up: simulator exit correctness and safe load validation
+- The previous run was not a successful load test: 43 HTTP 500 responses occurred and only 72 of 300 created orders were delivered, but the simulator exited 0 because it checked only assignment and capacity violations.
+- Changed the simulator to exit nonzero for API errors, incomplete creation/readback/delivery, double assignments, or rider-capacity violations; updated README behavior and added a local mock-server regression test for undelivered orders.
+- Targeted validation: simulator and eval tests passed, 12/12; `npm.cmd run simulate -- --help` passed.
+- Full suite passed: 169/169 tests across 9 suites in 163.295 s. Simulator and eval syntax checks plus `git diff --check` passed.
+- The isolated `TEST_DATABASE_URL` is configured, reachable, and distinct from `DATABASE_URL`. The only configured Redis endpoint is remote: PING works, but `SELECT 1` is rejected; no local Redis, Docker, or installed WSL is available.
+- Do not run a full load against that potentially shared Redis: application startup clears/rebuilds the global `dispatch:pending` key. A clean full-scale run still requires a dedicated test Redis endpoint or explicit confirmation that the configured endpoint is test-only.
+
+### P11 follow-up: dispatch queue backlog and successful full-scale validation
+- The user confirmed the configured remote Redis is dedicated to testing. Ran the simulator against that Redis and a fresh isolated schema in `TEST_DATABASE_URL`.
+- The first simulator run with corrected exit checks created/fetched 300 orders but assigned/delivered only 101; 199 remained READY, with no HTTP errors. Diagnostics showed 6,978 waiting BullMQ jobs and 9,366 repeated safety-net enqueue attempts across 63 sweeps. The sweeper used round 0 and generated a new timestamp-based job ID every time, so it repeatedly queued duplicate work faster than workers could drain it.
+- Fixed the queue cause: the current dispatch round is kept in a Redis hash; the sweeper reads it without querying Postgres when the pending set is empty; BullMQ jobs use a stable order/round ID and are removed after completion/failure; retries wait three seconds before moving to the next round. Added dispatch tests for round-aware sweeps and the empty-sweep no-Postgres invariant.
+- Successful rerun: 100 riders, 300 orders over two minutes, with a 180-second drain. Created/fetched 300; assigned/delivered 300; 0 undelivered, double assignments, or capacity violations; 30 ignored offers; no API errors; average assignment 18.77 s, p95 54.97 s.
+- Queried the isolated database after the run: 300 orders were `DELIVERED` and 30 offers were `EXPIRED`, confirming the ignored offers timed out and were re-dispatched.
+- Full validation after the queue fix: `npm.cmd run test:run` passed 170/170 tests across 9 suites in 157.958 s. Both dispatch race tests passed in three repetitions; 50-accept runs logged 3.722 s, 3.779 s, and 3.642 s, and each 20-order/capacity-2 run passed.
