@@ -27,8 +27,14 @@ const PENDING_DISPATCH_KEY = 'dispatch:pending';
 
 // ─── Safety-net helpers ───────────────────────────────────────────────────────
 
-async function addToDispatchSet(orderId) {
-  await redis.sadd(PENDING_DISPATCH_KEY, orderId);
+async function addToDispatchSet(orderId, attemptRound = 0) {
+  await Promise.all([
+    redis.sadd(PENDING_DISPATCH_KEY, orderId),
+    redis.hset(DISPATCH_ROUNDS_KEY, orderId, attemptRound),
+  ]);
+}
+async function advanceDispatchRound(orderId, attemptRound) {
+  await redis.hset(DISPATCH_ROUNDS_KEY, orderId, attemptRound + 1);
 }
 async function removeFromDispatchSet(orderId) {
   await Promise.all([
@@ -381,6 +387,7 @@ module.exports = {
   tryCreateOffer,
   acceptOffer,
   addToDispatchSet,
+  advanceDispatchRound,
   removeFromDispatchSet,
   getDispatchPending,
   rebuildDispatchSet,

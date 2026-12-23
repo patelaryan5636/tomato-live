@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { authenticate, requireRole } = require('../../middleware/authenticate');
+const { createError } = require('../../middleware/errorHandler');
 const { getDelayReport } = require('./service');
 const { getSurgeState } = require('../dispatch/bonus');
 const redis = require('../../redis');
@@ -9,6 +10,7 @@ const { LASTSEEN_KEY } = require('../riders/location');
 const { PENDING_DISPATCH_KEY } = require('../dispatch/service');
 const { isWorkerReady } = require('../dispatch/worker');
 const { dispatchQueue } = require('../../queue');
+const { resetEvalData } = require('./reset');
 
 const router = express.Router();
 const QUEUE_COUNT_TYPES = ['waiting', 'active', 'delayed', 'failed'];
@@ -53,12 +55,13 @@ router.get('/bonus-status', authenticate, requireRole('admin'), async (_req, res
 router.get('/dispatch-debug', authenticate, requireRole('admin'), async (_req, res, next) => {
   try {
     const now = Math.floor(Date.now() / 1000);
-    const [queueCounts, onlineRiders, dispatchPending, redisInfo, geoSearch, lua] =
+    const [queueCounts, onlineRiders, dispatchPending, redisInfo, memoryInfo, geoSearch, lua] =
       await Promise.all([
         dispatchQueue.getJobCounts(...QUEUE_COUNT_TYPES),
         redis.zcount(LASTSEEN_KEY, now - 60, '+inf'),
         redis.scard(PENDING_DISPATCH_KEY),
         redis.info('server'),
+        redis.info('memory'),
         supportsCommand(() => redis.call(
           'GEOSEARCH',
           'dispatch:debug-probe',
@@ -71,6 +74,8 @@ router.get('/dispatch-debug', authenticate, requireRole('admin'), async (_req, r
     const version = redisInfo.match(
       /(?:^|\r?\n)(?:redis_version|valkey_version):([^\r\n]+)/i
     );
+    const usedMemoryBytes = memoryInfo.match(/(?:^|\r?\n)used_memory:(\d+)/i);
+    const usedMemoryHuman = memoryInfo.match(/(?:^|\r?\n)used_memory_human:([^\r\n]+)/i);
 
     res.json({
       worker_ready: isWorkerReady(),
@@ -83,8 +88,31 @@ router.get('/dispatch-debug', authenticate, requireRole('admin'), async (_req, r
         version: version ? version[1] : null,
         geosearch_supported: geoSearch,
         lua_supported: lua,
+        memory: {
+          used_memory_bytes: usedMemoryBytes ? Number(usedMemoryBytes[1]) : null,
+          used_memory_human: usedMemoryHuman ? usedMemoryHuman[1] : null,
+        },
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/reset', authenticate, requireRole('admin'), async (req, res, next) => {
+  try {
+    const body = req.body;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      body.confirm !== 'RESET' ||
+      Object.keys(body).length !== 1
+    ) {
+      return next(createError(400, 'RESET_CONFIRMATION_REQUIRED',
+        'Request body must be {"confirm":"RESET"}'));
+    }
+
+    res.json(await resetEvalData());
   } catch (err) {
     next(err);
   }

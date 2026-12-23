@@ -493,7 +493,7 @@ paths:
                     description: Member count of the dispatch:pending Redis set
                   redis:
                     type: object
-                    required: [version, geosearch_supported, lua_supported]
+                    required: [version, geosearch_supported, lua_supported, memory]
                     properties:
                       version:
                         type: string
@@ -502,10 +502,60 @@ paths:
                         type: boolean
                       lua_supported:
                         type: boolean
+                      memory:
+                        type: object
+                        required: [used_memory_bytes, used_memory_human]
+                        properties:
+                          used_memory_bytes:
+                            type: integer
+                            nullable: true
+                          used_memory_human:
+                            type: string
+                            nullable: true
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /admin/reset:
+    post:
+      tags: [admin]
+      summary: Clear eval data while preserving admin users
+      description: Requires ENABLE_EVAL=true; pauses dispatch and requires exact confirmation.
+      operationId: resetEvalData
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm]
+              properties:
+                confirm:
+                  type: string
+                  enum: [RESET]
+      responses:
+        '200':
+          description: Eval data, dispatch jobs, and rider/dispatch Redis keys cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reset]
+                properties:
+                  reset:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /eval/actors:
     post:

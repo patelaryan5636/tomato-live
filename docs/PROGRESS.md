@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-23 (judge-safe rate limits and full suite validated)
+Last updated: 2026-12-23 (bounded dispatch backlog and eval reset)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -125,12 +125,12 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ### Prompt 6 — Dispatch (P4)
 - **Status:** ✅ Done (2026-12-22) — Copilot took over phase 6
 - **Done:**
-  - Added `src/queue/index.js` and `src/modules/dispatch/worker.js`: READY orders are queued after commit; the BullMQ worker finds nearby riders, offers the order, retries, starts new rounds, and expires only offers still `PENDING`.
+  - Added `src/queue/index.js` and `src/modules/dispatch/worker.js`: READY orders enter the pending set after commit; the bounded sweeper feeds dispatch jobs, the worker offers to nearby riders, advances rounds after all riders are tried, and expires only offers still `PENDING`.
   - Added `src/modules/dispatch/service.js`: `acceptOffer()` locks ORDER → RIDER → OFFER, is idempotent for the same rider, rejects late accepts with `409 OFFER_EXPIRED`, assigns the rider, changes offer states, updates capacity, and logs the event transactionally.
   - Reduced the accept transaction from 7 database round trips to 4 by grouping ordered row locks into one query and grouping assignment, capacity update, offer updates, and event logging into one query.
   - Reduced the offer-creation transaction from 6 database round trips to 5 by combining the order lock and live-offer check, then guarding the offer insert with live pending-offer capacity.
   - Added `dispatch_round` in `migrations/002_dispatch_rounds.sql`; a rider can be offered the same order again in a later round, but not twice in one round.
-  - Added `src/modules/dispatch/sweeper.js` and startup wiring: the Redis pending set is rebuilt once from Postgres, then the 5-second safety net only reads Redis and enqueues work.
+  - Added `src/modules/dispatch/sweeper.js` and startup wiring: the Redis pending set is rebuilt once from Postgres; the 5-second scheduler checks for fresh riders before querying pending orders, then queues oldest eligible orders within its per-tick cap.
   - Terminal order transitions now expire pending offers even if nobody accepted them. Assigned rider capacity is decremented once; inconsistent capacity fails the transaction instead of being silently hidden.
   - Wired the real rider accept route; `GET /api/riders/:id/offers` returns only `offer_id` and `order_id`.
   - Added `.github/workflows/test.yml` to run the full suite on every push using PostgreSQL and Redis services.
@@ -209,7 +209,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
   - Batched eval actor inserts so setup avoids hundreds of sequential database round trips.
   - Changed BullMQ job IDs to hyphen delimiters because BullMQ rejects colons in custom job IDs.
   - Ensured intentionally ignored offer IDs stay ignored until expiry, so later re-dispatches can be accepted.
-  - Fixed the dispatch queue storm found under load: safety-net sweeps now reuse each order's current round, stable order/round job IDs deduplicate repeated enqueue attempts, and no-rider/all-tried retries pause before advancing rounds.
+  - Fixed the dispatch queue storm found under load: stable order/round IDs deduplicate jobs and the later backlog redesign bounds queue admission by fresh rider count; no-rider jobs leave orders pending for the sweeper.
 - **Earlier failed runs and correction:** The first reported run delivered only 72/300 and encountered 43 HTTP 500 errors, while a later run delivered 101/300 without API errors and left 6,978 waiting dispatch jobs. The simulator now fails on API errors or incomplete delivery; the queue backlog was traced to repeated safety-net enqueues, not a simulator success check.
 - **Successful full-scale run:** User confirmed the configured remote Redis is dedicated to testing. Using a fresh isolated test database schema, ran 100 riders and 300 orders over 2 minutes, then allowed a 180-second drain. Created/fetched 300; assigned/delivered 300; 0 undelivered; 0 double assignments; 0 capacity violations; 30 intentionally ignored offers; no API errors; average assignment 18.77 s and p95 54.97 s.
 - **Database verification:** Found 300 `DELIVERED` orders and 30 `EXPIRED` offers, confirming intentionally ignored offers expired and were re-dispatched.
@@ -231,3 +231,16 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
   - Expanded OpenAPI order and location request schemas and accept response/error documentation.
 - **Tests:** Added order alias/total/malformed-JSON tests and rider alias/expired-offer/other-rider accept tests.
 - **Validation:** Final full suite passed 178/178 tests across 9 suites in 270.391 s. Targeted order suite passed 49/49 and rider suite passed 28/28.
+
+### Dispatch backlog redesign and eval reset
+- **Status:** ✅ Implemented; full suite/race rerun blocked by the test Redis request quota.
+- **What changed:**
+  - The 5-second sweeper checks the 60-second fresh-rider count first and does nothing when it is zero, even with 500 pending orders.
+  - With fresh riders, it selects eligible orders by `created_at, id` and enqueues at most two per fresh rider per tick. NO_RIDER and expired-offer work stays pending for the sweeper; workers do not enqueue retries. Dispatch job completion/failure retention is capped at 100.
+  - `GET /api/admin/dispatch-debug` now reports safe Redis used-memory metrics.
+  - Added admin-only `POST /api/admin/reset`, guarded by `ENABLE_EVAL=true` and exact body `{"confirm":"RESET"}`. It pauses dispatch, waits for active jobs, removes eval data transactionally, preserves admins, clears the queue and rider/dispatch Redis keys, then resumes dispatch.
+  - Updated OpenAPI for the memory metrics and reset endpoint.
+- **Tests:** Added focused tests for the 500-pending/no-fresh-riders case, oldest-first capped scheduling, worker retry behavior, admin/confirmation enforcement, and reset clearing orders/offers/events/idempotency/webhooks/riders/non-admin users while preserving admins.
+- **Validation:** Focused sweeper, worker, admin-debug, and isolated-reset tests passed 9/9 against the safety-checked test database; JavaScript syntax checks, OpenAPI YAML parsing, and `git diff --check` passed. An initial standalone reset test emitted a `TLSWRAP` open-handle diagnostic from the remote test DB connection; the grouped rerun completed without that diagnostic.
+- **Validation limitation:** Did not run the full suite or three dispatch-race repetitions because the configured Upstash test Redis had already returned `max requests limit exceeded`; no additional test traffic was sent to it.
+- **What broke:** The prior sweeper enqueued every pending order on every tick, while NO_RIDER jobs also re-enqueued themselves. That caused pending-order backlogs to grow even when there were no fresh riders. The new flow only feeds work when riders are fresh and never self-retries a no-rider job.

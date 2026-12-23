@@ -538,3 +538,26 @@ Sample errors:
 
 ### Human checked
 - Pending — inspect `GET /api/admin/dispatch-debug` on Render and provide the actual worker/job error lines (without credentials) to confirm whether the legacy Redis version is the root cause.
+
+## 2026-12-23 — Dispatch backlog redesign and eval reset
+
+### What AI changed
+- Changed the 5-second dispatch sweeper to check the Redis 60-second rider freshness window before reading pending orders. With zero fresh riders, it returns without querying Postgres or enqueueing jobs.
+- When riders are fresh, it selects READY unassigned pending orders oldest-first and enqueues no more than two jobs per fresh rider per tick.
+- Removed worker-side NO_RIDER self-retries. A no-rider job exits and leaves its order pending for a later sweep; all-tried jobs advance the dispatch round. Completed/failed dispatch jobs are retained only up to 100, and completed IDs are removed before a future retry in the same round.
+- Expired offers are also returned to the pending set without direct queue insertion, keeping the bounded sweeper as the sole producer of offer-order jobs.
+- Added safe used-memory metrics to admin dispatch debug output.
+- Added admin-only `POST /api/admin/reset`, requiring `ENABLE_EVAL=true` and exactly `{"confirm":"RESET"}`. It pauses the queue and worker, waits for active jobs, deletes eval-owned rows in a transaction (never the admin user), obliterates queue data, clears rider/dispatch Redis keys, and resumes processing. Updated OpenAPI and added endpoint and service tests.
+
+### What broke
+- The previous sweeper queued every pending order every five seconds, regardless of rider availability. In addition, each NO_RIDER worker job created another retry job. The live symptom was 608 READY orders in `dispatch:pending`, queue waiting increasing from 658 to 695 in eight seconds with 10 active workers, and zero fresh riders. Together these two retry paths could keep multiplying queue work and let old work delay new orders.
+- The previous queue defaults were not effective for offer jobs because each job overrode them with `removeOnComplete: true` and `removeOnFail: true`. The new per-job retention uses bounded counts.
+
+### Validation
+- `npm.cmd test -- --runInBand tests/dispatchSweeper.test.js tests/dispatchWorker.test.js tests/adminDispatchDebug.test.js tests/adminReset.test.js`: 9/9 passed; the reset test used the isolated test database, retained the admin, and emptied the requested eval tables.
+- An initial standalone reset test emitted a `TLSWRAP` open-handle diagnostic from the remote test DB connection; the grouped rerun completed without that diagnostic.
+- Changed JavaScript syntax checks and `git diff --check` passed.
+- The full test suite and three dispatch-race repetitions were not run: the configured Upstash test Redis had already returned `max requests limit exceeded`, and no further traffic was sent to it.
+
+### Human instruction
+- No commit or push was made, per request.

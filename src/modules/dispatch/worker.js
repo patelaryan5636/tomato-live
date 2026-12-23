@@ -14,17 +14,15 @@ const { Worker } = require('bullmq');
 const {
   tryCreateOffer,
   addToDispatchSet,
+  advanceDispatchRound,
   removeFromDispatchSet,
 } = require('./service');
 const {
-  enqueueDispatch,
   createQueueConnection,
   DISPATCH_QUEUE_NAME,
   DISPATCH_QUEUE_PREFIX,
 } = require('../../queue/index');
 const db = require('../../db/index');
-
-const RETRY_DELAY_MS = parseInt(process.env.DISPATCH_RETRY_MS, 10) || 3_000;
 
 let workerInstance = null;
 let workerReady = false;
@@ -55,22 +53,16 @@ async function processJob(job) {
         return;
 
       case 'NO_RIDER':
-        // Nobody nearby — retry in a fresh round after a short cooldown.
-        console.log(`No riders found for order ${orderId}; retrying in ${RETRY_DELAY_MS}ms`);
-        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-        await enqueueDispatch(orderId, attemptRound + 1);
+        console.log(`No riders found for order ${orderId}; leaving it pending for the sweeper`);
         return;
 
       case 'ALL_TRIED':
-        // All candidates were tried — cool down before starting another round.
-        console.log(`Dispatch: all riders tried for ${orderId}, starting new round`);
-        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-        await enqueueDispatch(orderId, attemptRound + 1);
+        console.log(`Dispatch: all riders tried for ${orderId}; advancing its round`);
+        await advanceDispatchRound(orderId, attemptRound);
         return;
 
       case 'WAITING_FOR_OLDER_ORDER':
-        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-        await enqueueDispatch(orderId, attemptRound + 1);
+        // The bounded sweeper will enqueue it again after older work advances.
         return;
 
       case 'OFFER_EXISTS':
@@ -96,9 +88,8 @@ async function processJob(job) {
 
     if (result.rowCount > 0) {
       console.log(`Dispatch: offer ${offerId} expired for order ${orderId}`);
-      // Order still unassigned — dispatch to next rider
-      await addToDispatchSet(orderId);
-      await enqueueDispatch(orderId, attemptRound);
+      // The bounded sweeper will enqueue the pending order.
+      await addToDispatchSet(orderId, attemptRound);
     } else {
       // Offer was already accepted or expired elsewhere — nothing to do
       await removeFromDispatchSet(orderId);
@@ -147,4 +138,19 @@ async function stopWorker() {
   }
 }
 
-module.exports = { startWorker, stopWorker, isWorkerReady };
+async function pauseWorker() {
+  if (workerInstance) await workerInstance.pause();
+}
+
+async function resumeWorker() {
+  if (workerInstance) await workerInstance.resume();
+}
+
+module.exports = {
+  startWorker,
+  stopWorker,
+  isWorkerReady,
+  pauseWorker,
+  resumeWorker,
+  processJob,
+};

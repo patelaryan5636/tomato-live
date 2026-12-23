@@ -717,7 +717,11 @@ describe('dispatch:pending safety-net set', () => {
   }, 180000);
 
   test('safety-net reuses each order current round when re-enqueueing', async () => {
-    const orderId = `pending-${Date.now()}`;
+    const orderId = await createReadyOrder();
+    const now = Math.floor(Date.now() / 1000);
+    const previousLastSeen = await redis.zscore('riders:lastseen', rider1Id);
+    await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
+    await redis.zadd('riders:lastseen', now, rider1Id);
     await redis.sadd(PENDING_DISPATCH_KEY, orderId);
     await redis.hset(DISPATCH_ROUNDS_KEY, orderId, 3);
     enqueueDispatchSpy.mockClear();
@@ -727,6 +731,11 @@ describe('dispatch:pending safety-net set', () => {
     expect(enqueueDispatchSpy).toHaveBeenCalledTimes(1);
     expect(enqueueDispatchSpy).toHaveBeenCalledWith(orderId, 3);
     await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
+    if (previousLastSeen) {
+      await redis.zadd('riders:lastseen', previousLastSeen, rider1Id);
+    } else {
+      await redis.zrem('riders:lastseen', rider1Id);
+    }
   }, 180000);
 
   test('startup rebuild restores waiting orders but omits live offers', async () => {

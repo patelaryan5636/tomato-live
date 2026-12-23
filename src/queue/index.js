@@ -18,6 +18,9 @@ if (process.env.NODE_ENV === 'test') {
   module.exports = {
     dispatchQueue: {
       getJobCounts: async (...types) => Object.fromEntries(types.map((type) => [type, 0])),
+      pause: async () => {},
+      resume: async () => {},
+      obliterate: async () => {},
     },
     queueConn:       null,
     createQueueConnection: () => null,
@@ -50,20 +53,31 @@ if (process.env.NODE_ENV === 'test') {
     prefix: DISPATCH_QUEUE_PREFIX,
     defaultJobOptions: {
       removeOnComplete: 100,
-      removeOnFail:     200,
+      removeOnFail:     100,
       attempts:         1,
     },
   });
 
   async function enqueueDispatch(orderId, attemptRound = 0) {
+    const jobId = `dispatch-${orderId}-r${attemptRound}`;
+    const existing = await dispatchQueue.getJob(jobId);
+    if (existing) {
+      const state = await existing.getState();
+      if (state === 'completed' || state === 'failed') {
+        await existing.remove();
+      } else {
+        return existing;
+      }
+    }
+
     await queueConn.hset(DISPATCH_ROUNDS_KEY, orderId, attemptRound);
     return dispatchQueue.add(
       'offer-order',
       { orderId, attemptRound },
       {
-        jobId: `dispatch-${orderId}-r${attemptRound}`,
-        removeOnComplete: true,
-        removeOnFail: true,
+        jobId,
+        removeOnComplete: 100,
+        removeOnFail: 100,
       }
     );
   }

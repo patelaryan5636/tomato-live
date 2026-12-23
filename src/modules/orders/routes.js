@@ -5,7 +5,6 @@ const { authenticate, requireRole } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
 const { createOrderSchema, updateStatusSchema } = require('./schema');
 const { createOrder, getOrder, updateOrderStatus } = require('./service');
-const { enqueueDispatch } = require('../../queue/index');
 const { addToDispatchSet, removeFromDispatchSet } = require('../dispatch/service');
 const { publishOrderEvent } = require('../tracking/pubsub');
 
@@ -70,7 +69,6 @@ router.post('/:id/status', async (req, res, next) => {
       try {
         if (status === 'READY') {
           await addToDispatchSet(orderId);
-          await enqueueDispatch(orderId, 0);
         } else {
           await removeFromDispatchSet(orderId);
         }
