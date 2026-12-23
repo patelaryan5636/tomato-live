@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-23 (P11 full-scale simulation and complete test suite passed)
+Last updated: 2026-12-23 (P10 bonus features implemented and validated)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -19,7 +19,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 | — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ✅ Done |
 | 8 | AI Support: tool calls, ownership, fallback template | P8 | ✅ Done |
 | — | Admin & Ops: delay report, admin cancel rules | P9 | ⏳ Pending |
-| — | Bonus: surge-aware assignment, batch 2 orders to one rider | P10 | ⏳ Pending |
+| — | Bonus: rate limiting, surge-aware assignment, batch 2 orders to one rider | P10 | ✅ Done |
 | 9 | API load simulator and README usage | P11 | ✅ Implemented and full-scale validated |
 
 ---
@@ -185,8 +185,16 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Bonus (P10)
-- **Status:** ⏳ Pending
-- **Pending:** surge-aware radius/ETA multiplier, batch 2 orders to one rider
+- **Status:** ✅ Done (2026-12-23)
+- **Done:**
+  - Kept rate limiting scoped to login, register, and support/ask. All limiter responses use the standard error envelope and include `Retry-After`; tests confirm order creation/status, rider location/offers/accept, payment webhook, and tracking are not throttled.
+  - Added live surge calculation from READY unassigned orders and currently online riders with available capacity. Dispatch expands the default radius through 5/8/12 km as demand rises, and routes offer attempts through the oldest dispatchable orders first.
+  - Added `GET /api/admin/bonus-status` for admins, reporting enabled bonuses and live surge metrics. Tracking SSE snapshots include `surge_level`.
+  - Added capacity-safe two-order batching. The second assignment must be within 1 km pickup distance and within 45 degrees of the first order's delivery direction; incompatible offers are rejected, and rider capacity remains enforced.
+  - Added migration `003_dispatch_surge.sql` for the READY/unassigned FIFO index; updated OpenAPI and README judge-facing live checks.
+- **Tests:** Covers 429 headers/error shape and unmetered endpoints, oldest-first dispatch, expanded radius and surge metrics, admin-only status, tracking snapshot surge level, valid batching, pickup/direction rejection, and accept-time validation.
+- **Validation:** Full suite passed **186/186** tests in each of three consecutive runs (9 suites each). Both dispatch race tests passed in all three runs. OpenAPI YAML parse, changed-JavaScript syntax checks, and `git diff --check` passed.
+- **How a judge can see it live:** Use an admin token with `GET /api/admin/bonus-status`; leave more READY orders than available online riders to observe a higher surge level/radius; open an order tracking stream and inspect the initial `snapshot.surge_level`; run capacity-2 dispatch with nearby, same-direction orders to observe a second rider assignment; send >20 login/register requests from one IP and inspect the 429 plus `Retry-After`.
 
 ---
 

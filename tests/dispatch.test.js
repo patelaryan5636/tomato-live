@@ -23,6 +23,7 @@ let sweepDispatchPending, enqueueDispatchSpy;
 
 let customerId, restaurantId, rider1Id, rider2Id;
 let rider1Token, rider2Token, restaurantToken;
+let adminToken;
 
 const BASE_LAT = 12.9716;
 const BASE_LNG = 77.5946;
@@ -38,6 +39,8 @@ beforeAll(async () => {
      DISPATCH_ROUNDS_KEY }
     = require('../src/modules/dispatch/service'));
   const queue = require('../src/queue/index');
+  const { signToken } = require('../src/modules/auth/jwt');
+  adminToken = signToken({ id: '00000000-0000-0000-0000-000000000001', role: 'admin' });
   enqueueDispatchSpy = jest.spyOn(queue, 'enqueueDispatch').mockResolvedValue();
   ({ sweepDispatchPending } = require('../src/modules/dispatch/sweeper'));
 
@@ -128,6 +131,12 @@ describe('tryCreateOffer()', () => {
   beforeEach(async () => {
     await redis.del('riders:geo');
     await redis.del('riders:lastseen');
+    await testDb.query(
+      `UPDATE offers SET status = 'EXPIRED' WHERE status = 'PENDING'`
+    );
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED', rider_id = NULL WHERE status = 'READY'`
+    );
   });
 
   test('creates an offer for the nearest online rider', async () => {
@@ -224,6 +233,205 @@ describe('tryCreateOffer()', () => {
     const result = await tryCreateOffer(orderId, 0);
     expect(result.offered).toBe(false);
     await resetRider(rider1Id);
+  });
+
+  test('older waiting order is offered before a newer one', async () => {
+    const olderOrder = await createReadyOrder();
+    const newerOrder = await createReadyOrder();
+    await testDb.query(
+      `UPDATE orders SET created_at = now() - interval '2 minutes' WHERE id = $1`,
+      [olderOrder]
+    );
+    await seedRiderLocation(rider1Id);
+
+    const newerAttempt = await tryCreateOffer(newerOrder, 0);
+    expect(newerAttempt).toMatchObject({
+      offered: false,
+      reason: 'WAITING_FOR_OLDER_ORDER',
+    });
+    const olderAttempt = await tryCreateOffer(olderOrder, 0);
+    expect(olderAttempt.offered).toBe(true);
+    await testDb.query(`UPDATE offers SET status = 'EXPIRED' WHERE id = $1`, [olderAttempt.offerId]);
+  });
+
+  test('widens dispatch radius as waiting orders exceed free online riders', async () => {
+    const orderIds = await Promise.all([
+      createReadyOrder(),
+      createReadyOrder(),
+      createReadyOrder(),
+    ]);
+    await seedRiderLocation(rider1Id);
+
+    const { getSurgeState } = require('../src/modules/dispatch/bonus');
+    const surge = await getSurgeState();
+    expect(surge).toMatchObject({
+      level: 2,
+      radius_km: 12,
+      waiting_orders: 3,
+      free_riders: 1,
+    });
+
+    const distantLat = BASE_LAT + 0.09;
+    await testDb.query(
+      `UPDATE orders SET created_at = now() - interval '1 minute' WHERE id = $1`,
+      [orderIds[0]]
+    );
+    await redis.geoadd('riders:geo', BASE_LNG, distantLat, rider1Id);
+    const result = await tryCreateOffer(orderIds[0], 0);
+    expect(result.offered).toBe(true);
+    expect(result.riderId).toBe(rider1Id);
+    await testDb.query(`UPDATE offers SET status = 'EXPIRED' WHERE id = $1`, [result.offerId]);
+  });
+
+  test('admin bonus status reports enabled features and current surge level', async () => {
+    const orderIds = await Promise.all([createReadyOrder(), createReadyOrder()]);
+    await seedRiderLocation(rider1Id);
+
+    const res = await request(app)
+      .get('/api/admin/bonus-status')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.features).toEqual({
+      rate_limiting: true,
+      surge_aware_assignment: true,
+      batching: true,
+    });
+    expect(res.body.surge_level).toBe(1);
+    expect(res.body.surge).toMatchObject({ level: 1, radius_km: 8 });
+    const forbidden = await request(app)
+      .get('/api/admin/bonus-status')
+      .set('Authorization', `Bearer ${rider1Token}`);
+    expect(forbidden.status).toBe(403);
+
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED' WHERE id = ANY($1::uuid[])`,
+      [orderIds]
+    );
+  });
+});
+
+describe('batching', () => {
+  beforeEach(async () => {
+    await redis.del('riders:geo');
+    await redis.del('riders:lastseen');
+    await testDb.query(`UPDATE offers SET status = 'EXPIRED' WHERE status = 'PENDING'`);
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED', rider_id = NULL WHERE status = 'READY'`
+    );
+    await resetRider(rider1Id);
+  });
+
+  async function assignFirstOrder() {
+    const orderId = await createReadyOrder();
+    await seedRiderLocation(rider1Id);
+    const offered = await tryCreateOffer(orderId, 0);
+    expect(offered.offered).toBe(true);
+    await acceptOffer(offered.offerId, rider1Id);
+    return orderId;
+  }
+
+  test('assigns a second order only when pickups and directions are compatible', async () => {
+    const firstOrder = await assignFirstOrder();
+    const { rows } = await testDb.query(
+      `INSERT INTO orders
+         (customer_id, restaurant_id, items, total, payment_status, status,
+          pickup_lat, pickup_lng, drop_lat, drop_lng)
+       VALUES ($1, $2, '[]', 100, 'PAID', 'READY', $3, $4, $5, $6)
+       RETURNING id`,
+      [customerId, restaurantId, BASE_LAT + 0.002, BASE_LNG,
+        BASE_LAT + 0.052, BASE_LNG]
+    );
+    const secondOrder = rows[0].id;
+
+    const secondOffer = await tryCreateOffer(secondOrder, 0);
+    expect(secondOffer.offered).toBe(true);
+    expect(secondOffer.riderId).toBe(rider1Id);
+    await acceptOffer(secondOffer.offerId, rider1Id);
+
+    const { rows: riderRows } = await testDb.query(
+      'SELECT active_count, capacity FROM riders WHERE id = $1',
+      [rider1Id]
+    );
+    expect(riderRows[0].active_count).toBe(2);
+    expect(riderRows[0].active_count).toBeLessThanOrEqual(riderRows[0].capacity);
+
+    await resetRider(rider1Id);
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED', rider_id = NULL
+       WHERE id = ANY($1::uuid[])`,
+      [[firstOrder, secondOrder]]
+    );
+    await testDb.query(`UPDATE offers SET status = 'EXPIRED' WHERE order_id = ANY($1::uuid[])`,
+      [[firstOrder, secondOrder]]);
+  });
+
+  test('rejects batching when pickups are over 1 km apart', async () => {
+    const firstOrder = await assignFirstOrder();
+    const { rows } = await testDb.query(
+      `INSERT INTO orders
+         (customer_id, restaurant_id, items, total, payment_status, status,
+          pickup_lat, pickup_lng, drop_lat, drop_lng)
+       VALUES ($1, $2, '[]', 100, 'PAID', 'READY', $3, $4, $5, $6)
+       RETURNING id`,
+      [customerId, restaurantId, BASE_LAT + 0.02, BASE_LNG,
+        BASE_LAT + 0.07, BASE_LNG]
+    );
+    const result = await tryCreateOffer(rows[0].id, 0);
+    expect(result).toMatchObject({ offered: false, reason: 'BATCH_INCOMPATIBLE' });
+    await resetRider(rider1Id);
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED', rider_id = NULL WHERE id = $1`,
+      [firstOrder]
+    );
+  });
+
+  test('rejects batching when delivery directions differ', async () => {
+    const firstOrder = await assignFirstOrder();
+    const { rows } = await testDb.query(
+      `INSERT INTO orders
+         (customer_id, restaurant_id, items, total, payment_status, status,
+          pickup_lat, pickup_lng, drop_lat, drop_lng)
+       VALUES ($1, $2, '[]', 100, 'PAID', 'READY', $3, $4, $5, $6)
+       RETURNING id`,
+      [customerId, restaurantId, BASE_LAT + 0.002, BASE_LNG,
+        BASE_LAT - 0.05, BASE_LNG]
+    );
+    const result = await tryCreateOffer(rows[0].id, 0);
+    expect(result).toMatchObject({ offered: false, reason: 'BATCH_INCOMPATIBLE' });
+    await resetRider(rider1Id);
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED', rider_id = NULL WHERE id = $1`,
+      [firstOrder]
+    );
+  });
+
+  test('accept rejects a manually inserted incompatible second offer', async () => {
+    const firstOrder = await assignFirstOrder();
+    const { rows } = await testDb.query(
+      `INSERT INTO orders
+         (customer_id, restaurant_id, items, total, payment_status, status,
+          pickup_lat, pickup_lng, drop_lat, drop_lng)
+       VALUES ($1, $2, '[]', 100, 'PAID', 'READY', $3, $4, $5, $6)
+       RETURNING id`,
+      [customerId, restaurantId, BASE_LAT + 0.002, BASE_LNG,
+        BASE_LAT - 0.05, BASE_LNG]
+    );
+    const secondOrder = rows[0].id;
+    const offerId = await insertOffer(secondOrder, rider1Id, 30);
+
+    await expect(acceptOffer(offerId, rider1Id))
+      .rejects.toMatchObject({ status: 409, code: 'BATCH_INCOMPATIBLE' });
+
+    await resetRider(rider1Id);
+    await testDb.query(
+      `UPDATE orders SET status = 'CANCELLED', rider_id = NULL
+       WHERE id = ANY($1::uuid[])`,
+      [[firstOrder, secondOrder]]
+    );
+    await testDb.query(
+      `UPDATE offers SET status = 'EXPIRED' WHERE order_id = ANY($1::uuid[])`,
+      [[firstOrder, secondOrder]]
+    );
   });
 });
 

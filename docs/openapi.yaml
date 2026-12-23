@@ -77,6 +77,8 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /auth/login:
     post:
@@ -98,6 +100,8 @@ paths:
                 $ref: '#/components/schemas/AuthResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /orders:
     post:
@@ -195,7 +199,7 @@ paths:
         - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
-          description: SSE stream
+          description: SSE stream; the initial snapshot includes surge_level
           content:
             text/event-stream:
               schema:
@@ -350,7 +354,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '429':
-          description: Support request rate limit exceeded
+          $ref: '#/components/responses/RateLimited'
 
   /admin/delays:
     get:
@@ -396,6 +400,53 @@ paths:
                     type: object
                     additionalProperties:
                       type: integer
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/bonus-status:
+    get:
+      tags: [admin]
+      summary: Show enabled bonus features and current dispatch surge
+      operationId: getBonusStatus
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Enabled bonus features and live surge metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [features, surge_level, surge]
+                properties:
+                  features:
+                    type: object
+                    required: [rate_limiting, surge_aware_assignment, batching]
+                    properties:
+                      rate_limiting:
+                        type: boolean
+                      surge_aware_assignment:
+                        type: boolean
+                      batching:
+                        type: boolean
+                  surge_level:
+                    type: integer
+                    minimum: 0
+                    maximum: 2
+                  surge:
+                    type: object
+                    required: [level, radius_km, waiting_orders, free_riders]
+                    properties:
+                      level:
+                        type: integer
+                      radius_km:
+                        type: number
+                      waiting_orders:
+                        type: integer
+                      free_riders:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
 
@@ -698,6 +749,17 @@ components:
             $ref: '#/components/schemas/ErrorBody'
     UnprocessableEntity:
       description: Semantic validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    RateLimited:
+      description: Request rate limit exceeded
+      headers:
+        Retry-After:
+          description: Seconds until requests may resume
+          schema:
+            type: integer
       content:
         application/json:
           schema:

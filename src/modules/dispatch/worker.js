@@ -69,6 +69,11 @@ async function processJob(job) {
         await enqueueDispatch(orderId, attemptRound + 1);
         return;
 
+      case 'WAITING_FOR_OLDER_ORDER':
+        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+        await enqueueDispatch(orderId, attemptRound + 1);
+        return;
+
       case 'OFFER_EXISTS':
         // Another worker already created the live offer for this order.
         await removeFromDispatchSet(orderId);

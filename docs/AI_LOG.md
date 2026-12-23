@@ -454,3 +454,25 @@ Sample errors:
 
 ### Human checked
 - Pending — Aryan should review the final alias normalization, idempotency behavior, and documentation diff.
+
+## 2026-12-23 — Phase 10 Bonus features
+
+### What AI did
+- Added a shared rate-limit error handler that emits the existing error envelope and a `Retry-After` header; left limiting attached only to register, login, and support/ask.
+- Added surge-state calculation using live READY/unassigned orders and online riders with spare capacity. Dispatch expands through 5, 8, or 12 km by pressure and prioritizes the oldest dispatchable order.
+- Added a migration index for READY/unassigned FIFO selection, `GET /api/admin/bonus-status`, and `surge_level` in tracking snapshots.
+- Added batch eligibility checks at offer creation and acceptance. A second order must be within 1 km pickup distance and have delivery direction within 45 degrees; capacity and the two-order maximum remain enforced.
+- Added focused API/integration coverage, updated OpenAPI, and documented live judge checks in README.
+
+### What broke and how it was fixed
+- Initial dispatch tests exposed test-fixture problems: new cases passed a returned row instead of its UUID, and accepted fixture orders remained assigned between batching tests. Tests now pass UUIDs and clean up assigned fixtures so they do not contaminate the existing capacity race.
+- The first batching rejection result was collapsed to `ALL_TRIED` after all riders were checked. Dispatch now preserves `BATCH_INCOMPATIBLE`/`BATCH_LIMIT` when no candidate can be offered.
+
+### Validation
+- Rate-limit/auth, dispatch/race, and tracking suites: 56/56 passed.
+- Full suite: 186/186 passed in each of three consecutive runs across 9 suites.
+- 50 concurrent accepts and the 20-order/capacity-2 race both passed in all three full runs.
+- OpenAPI YAML parsed; changed JavaScript syntax checks and `git diff --check` passed.
+
+### Human checked
+- Pending — Aryan should review the live surge thresholds, batching rules, and final docs/code diff.

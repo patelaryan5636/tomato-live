@@ -203,6 +203,7 @@ describe('GET /api/orders/:id/track (SSE)', () => {
         pickup: PICKUP,
         drop: DROP,
       });
+      expect(Number.isInteger(snapshot.data.surge_level)).toBe(true);
 
       const updated = await request(app)
         .post(`/api/orders/${orderId}/status`)

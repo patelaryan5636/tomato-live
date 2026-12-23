@@ -21,7 +21,7 @@ const {
   DISPATCH_ROUNDS_KEY,
 } = require('../../queue/index');
 const { createError }      = require('../../middleware/errorHandler');
-const env   = require('../../config/env');
+const { getSurgeState, canAddToBatch } = require('./bonus');
 
 const PENDING_DISPATCH_KEY = 'dispatch:pending';
 
@@ -76,13 +76,32 @@ async function tryCreateOffer(orderId, attemptRound) {
   if (order.status !== 'READY' || order.rider_id !== null)
     return { offered: false, reason: 'NOT_READY' };
 
+  const oldest = await db.query(
+    `SELECT o.id
+     FROM orders o
+     WHERE o.status = 'READY'
+       AND o.rider_id IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM offers f
+         WHERE f.order_id = o.id
+           AND f.status = 'PENDING'
+           AND f.expires_at > now()
+       )
+     ORDER BY o.created_at ASC, o.id ASC
+     LIMIT 1`
+  );
+  if (oldest.rows.length && oldest.rows[0].id !== orderId) {
+    return { offered: false, reason: 'WAITING_FOR_OLDER_ORDER' };
+  }
+
   const pickupLat = order.pickup_lat ? parseFloat(order.pickup_lat) : null;
   const pickupLng = order.pickup_lng ? parseFloat(order.pickup_lng) : null;
   if (pickupLat === null || pickupLng === null)
     return { offered: false, reason: 'NO_PICKUP_LOCATION' };
 
   // RT-2: Redis GEOSEARCH (not a DB round-trip)
-  const nearby = await findNearbyRiders(pickupLat, pickupLng, env.DISPATCH_RADIUS_KM || 5);
+  const surge = await getSurgeState();
+  const nearby = await findNearbyRiders(pickupLat, pickupLng, surge.radius_km);
   if (!nearby.length) return { offered: false, reason: 'NO_RIDER' };
 
   // Only riders already offered this order in this round are excluded.
@@ -91,6 +110,7 @@ async function tryCreateOffer(orderId, attemptRound) {
     [orderId, attemptRound]
   );
   const alreadyOffered = new Set(alreadyRows.map((r) => r.rider_id));
+  let batchFailure = null;
 
   for (const { id: riderId } of nearby) {
     if (alreadyOffered.has(riderId)) continue;
@@ -101,8 +121,11 @@ async function tryCreateOffer(orderId, attemptRound) {
       return result;
     }
     if (result.reason === 'OFFER_EXISTS') return result;
+    if (result.reason === 'BATCH_INCOMPATIBLE' || result.reason === 'BATCH_LIMIT') {
+      batchFailure = result.reason;
+    }
   }
-  return { offered: false, reason: 'ALL_TRIED' };
+  return { offered: false, reason: batchFailure || 'ALL_TRIED' };
 }
 
 async function tryOfferOneRider(orderId, riderId, attemptRound) {
@@ -112,7 +135,8 @@ async function tryOfferOneRider(orderId, riderId, attemptRound) {
 
     // Lock the order first and check for a live offer in the same round trip.
     const { rows: oRows } = await client.query(
-      `SELECT o.id, o.status, o.rider_id,
+      `      SELECT o.id, o.status, o.rider_id,
+             o.pickup_lat, o.pickup_lng, o.drop_lat, o.drop_lng,
               EXISTS (
                 SELECT 1 FROM offers f
                 WHERE f.order_id = o.id
@@ -140,6 +164,28 @@ async function tryOfferOneRider(orderId, riderId, attemptRound) {
       [riderId]
     );
     if (!rRows.length) { await client.query('ROLLBACK'); return { offered: false }; }
+
+    const { rows: commitments } = await client.query(
+      `SELECT o.id, o.pickup_lat, o.pickup_lng, o.drop_lat, o.drop_lng
+       FROM orders o
+       WHERE o.rider_id = $1 AND o.id <> $2
+         AND o.status IN ('READY', 'PICKED_UP')
+       UNION ALL
+       SELECT o.id, o.pickup_lat, o.pickup_lng, o.drop_lat, o.drop_lng
+       FROM offers f
+       JOIN orders o ON o.id = f.order_id
+       WHERE f.rider_id = $1 AND f.status = 'PENDING'
+         AND f.expires_at > now() AND o.id <> $2
+         AND o.rider_id IS NULL`,
+      [riderId, orderId]
+    );
+    if (!canAddToBatch(commitments, oRows[0])) {
+      await client.query('ROLLBACK');
+      return {
+        offered: false,
+        reason: commitments.length >= 2 ? 'BATCH_LIMIT' : 'BATCH_INCOMPATIBLE',
+      };
+    }
 
     // A single guarded INSERT checks live pending-offer capacity after the
     // rider lock and lets the partial unique index arbitrate any final race.
@@ -259,6 +305,19 @@ async function acceptOffer(offerId, riderId) {
     if (locked.active_count >= locked.capacity) {
       await client.query('ROLLBACK');
       throw createError(409, 'RIDER_AT_CAPACITY', 'Rider has reached maximum capacity');
+    }
+
+    const { rows: assignedOrders } = await client.query(
+      `SELECT id, pickup_lat, pickup_lng, drop_lat, drop_lng
+       FROM orders
+       WHERE rider_id = $1 AND id <> $2
+         AND status IN ('READY', 'PICKED_UP')`,
+      [riderId, locked.id]
+    );
+    if (!canAddToBatch(assignedOrders, locked)) {
+      await client.query('ROLLBACK');
+      throw createError(409, 'BATCH_INCOMPATIBLE',
+        "This order cannot be batched with the rider's current order");
     }
 
     const { rows: updatedOrder } = await client.query(

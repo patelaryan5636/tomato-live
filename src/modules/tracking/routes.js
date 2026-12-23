@@ -11,6 +11,7 @@ const {
   subscribeChannel,
 } = require('./pubsub');
 const { calculateEta } = require('./eta');
+const { getSurgeState } = require('../dispatch/bonus');
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const router = express.Router();
@@ -185,6 +186,7 @@ router.get('/:id/track', async (req, res, next) => {
     const riderLocation = currentOrder.rider_id
       ? await getRiderPosition(currentOrder.rider_id)
       : null;
+    const surge = await getSurgeState();
 
     if (closed) return;
     res.status(200).set({
@@ -201,6 +203,7 @@ router.get('/:id/track', async (req, res, next) => {
       ...routePoints(currentOrder),
       rider_location: riderLocation,
       eta: calculateEta(currentOrder, riderLocation),
+      surge_level: surge.level,
     });
     snapshotSent = true;
     for (const [channel, message] of bufferedMessages.splice(0)) {

@@ -57,3 +57,22 @@ accept responses for one order identify conflicting riders or disagree with
 the final order's `rider_id`. The process exits unsuccessfully if it observes assignment or capacity
 violations, any API errors, if it cannot create or fetch every requested order,
 or if any created order is not delivered before the drain period ends.
+
+## Bonus feature live checks
+
+- **Rate limiting:** Make more than 20 login or registration requests from the
+  same IP within 15 minutes (or exceed the support-question limit). The
+  response is `429` with a `Retry-After` header and the standard `error` body.
+  Order, location, offers, accept, status, webhook, and tracking routes are not
+  rate limited.
+- **Surge assignment:** With an admin token, call
+  `GET /api/admin/bonus-status` to see enabled features plus the current
+  `surge_level`, waiting-order count, free online rider count, and search
+  radius. To trigger a level, leave several orders in `READY` while fewer riders
+  are online and available. Tracking clients also receive `surge_level` in the
+  initial SSE `snapshot`.
+- **Batching:** Run the simulator with rider capacity 2 and a small set of
+  orders whose restaurant pickups are within 1 km and whose delivery directions
+  are within 45 degrees. A rider may accept the second compatible offer only
+  while the capacity guard allows it. Far-apart pickups or opposite-direction
+  drops are rejected as a batch.

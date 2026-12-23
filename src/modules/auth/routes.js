@@ -4,6 +4,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { registerSchema, loginSchema } = require('./schema');
 const { register, login } = require('./service');
+const rateLimitHandler = require('../../middleware/rateLimitHandler');
 
 const router = express.Router();
 
@@ -14,15 +15,7 @@ const authLimiter = rateLimit({
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
-  handler: (_req, res) => {
-    res.status(429).json({
-      error: {
-        code: 'RATE_LIMITED',
-        message: 'Too many requests, please try again later',
-        details: [],
-      },
-    });
-  },
+  handler: rateLimitHandler,
 });
 
 // POST /api/auth/register

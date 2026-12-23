@@ -116,6 +116,43 @@ describe('POST /api/auth/login', () => {
       .send({ email, password, role: 'customer', name: 'Login User' });
   });
 
+  describe('rate limit response contract', () => {
+    test('login limiter returns Retry-After and the standard 429 error envelope', async () => {
+      const clientIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+      let response;
+      for (let attempt = 0; attempt < 21; attempt += 1) {
+        response = await request(app)
+          .post('/api/auth/login')
+          .set('X-Forwarded-For', clientIp)
+          .send({});
+      }
+
+      expect(response.status).toBe(429);
+      expect(response.headers['retry-after']).toMatch(/^\d+$/);
+      expect(response.body).toEqual({
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many requests, please try again later',
+          details: [],
+        },
+      });
+
+      const unmeteredRequests = [
+        request(app).post('/api/orders').send({}),
+        request(app).post('/api/orders/not-a-uuid/status').send({ status: 'READY' }),
+        request(app).post('/api/riders/not-a-uuid/location').send({ lat: 0, lng: 0 }),
+        request(app).get('/api/riders/not-a-uuid/offers'),
+        request(app).post('/api/riders/not-a-uuid/offers/not-an-id/accept'),
+        request(app).post('/api/payments/webhook').send({}),
+        request(app).get('/api/orders/not-a-uuid/track'),
+      ];
+      for (const unmeteredRequest of unmeteredRequests) {
+        const unmeteredResponse = await unmeteredRequest.set('X-Forwarded-For', clientIp);
+        expect(unmeteredResponse.status).not.toBe(429);
+      }
+    });
+  });
+
   test('returns 200 with token on correct credentials', async () => {
     const res = await request(app)
       .post('/api/auth/login')
