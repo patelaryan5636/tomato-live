@@ -72,7 +72,7 @@ sequenceDiagram
   Worker->>Redis: Cache offer for rider and schedule expiry
   Worker-->>Rider: Offer appears on GET /api/riders/:id/offers
   Rider->>API: POST /api/riders/:id/offers/:offerId/accept
-  API->>DB: Lock ORDER, RIDER, OFFER; validate and assign atomically
+  API->>DB: Lock order, rider, and offer rows, then validate and assign atomically
   DB-->>API: Commit assignment, capacity, and event
   API-->>Rider: Assigned order JSON
   Rider->>API: POST /api/orders/:id/status PICKED_UP
