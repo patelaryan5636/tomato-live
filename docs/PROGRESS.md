@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-23 (dispatch throughput and performance instrumentation)
+Last updated: 2026-12-23 (Phase 11 README and judge guide)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -256,3 +256,9 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
   - PostgreSQL pool max and dispatch worker concurrency are both 10. Offer/status query paths were consolidated where transaction and safety invariants allow.
 - **Tests:** Added Redis-cache/no-Postgres poll coverage, cache expiry/removal checks, bounded event scheduler and oldest-first coverage, atomic location/freshness checks, DB round-trip checks for offer creation and READY, metrics summary tests, and simulator phase timing coverage. Existing dispatch race tests remain part of the full suite.
 - **Validation:** Full suite passed 210/210 tests across 18 suites. After adding the explicit cancellation-cache cleanup case, `tests/riders.test.js` passed 31/31; syntax checks, OpenAPI YAML parsing, and `git diff --check` passed.
+
+### Phase 11 — README and judge guide
+- **Status:** ✅ Done (2026-12-23)
+- **Done:** Rewrote `README.md` with the live API/docs links, system summary and Mermaid diagram, local setup, environment variable names only, the full endpoint list, request assumptions, SSE channels/events, dispatch safety and timeout behavior, location scaling, bounded queue design, tests/simulator instructions, live bonus checks, free-hosting limits, and the user-provided live simulator result.
+- **Validation:** Cross-checked documented API routes against OpenAPI and source route declarations. Cross-checked environment variable names against `.env.example`, the environment schema, direct runtime references, and local `.env` key names without reading values. No tests were run because this was documentation-only.
+- **Human checked:** Pending owner review. The live simulator metrics are the values provided by the user; they were not independently rerun.

@@ -584,3 +584,17 @@ Sample errors:
 
 ### Human checked
 - Pending — no production load test or live deployment changes were made as part of this throughput implementation.
+
+## 2026-12-23 — Phase 11 README and judge guide
+
+### What AI wrote
+- Replaced the README with the live API and docs links, project summary, Mermaid architecture diagram, local setup, environment variable names without values, and every documented API endpoint.
+- Documented request assumptions, SSE endpoint/internal channels/event shapes, double-assignment protection, timeout behavior, location write scaling, bounded queue design, tests/simulator commands, live bonus checks, and free-host sleep/wake limits.
+- Added the exact live simulator figures supplied by the user: 300 orders, 100 riders, 2 minutes, 300 delivered, zero double assignments, zero capacity violations, 6.93-second average assignment, 34.77-second p95, and 30 deliberately ignored offers.
+- Updated `docs/PROGRESS.md` for Phase 11.
+
+### What broke
+- Nothing observed. This was documentation-only; no tests were run.
+
+### What the human checked
+- The user supplied the simulator figures. They were copied as given and were not independently rerun. README endpoints and environment variable names were checked against OpenAPI, source route declarations, `.env.example`, the environment schema, direct runtime references, and local `.env` key names only; values were not read or recorded. Owner review remains pending.
