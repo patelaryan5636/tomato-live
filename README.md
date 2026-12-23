@@ -50,6 +50,9 @@ the environment.
 At completion, the script prints created, assigned, and delivered order
 counts, API-observed double assignments and rider capacity violations,
 average and p95 READY-to-assignment time, and errors grouped by HTTP status.
+It also reports average and p95 READY-to-offer, offer-to-accept, and
+accept-to-delivery timings. Offer creation time is estimated by the first poll
+that observes the offer, so it includes up to one polling interval of delay.
 It also prints successes and failures for each workflow step (including payment
 webhooks, restaurant accept/ready, offer polling/acceptance, pickup, and
 delivery), plus the first failing response body with known secrets redacted.
@@ -85,10 +88,11 @@ creation/readback, or orders left undelivered after the drain period.
 ## Live dispatch diagnosis
 
 With an admin token, call `GET /api/admin/dispatch-debug`. It reports whether
-the worker is Redis-ready, BullMQ waiting/active/delayed/failed counts, fresh
-riders in Redis, `dispatch:pending` size, the Redis server version, and
-read-only `GEOSEARCH`/Lua capability probes. The endpoint returns no connection
-credentials. A pending set with no queue jobs points to enqueue/queue trouble;
+the worker is Redis-ready, BullMQ waiting/active/delayed/failed counts, scheduled
+dispatch jobs, fresh riders in Redis, `dispatch:pending` size, rolling dispatch,
+request, event-loop and database-pool timing metrics, Redis memory use, server
+version, and read-only `GEOSEARCH`/Lua capability probes. The endpoint returns no
+connection credentials. A pending set with no queue jobs points to enqueue/queue trouble;
 zero fresh riders points to location writes or the 60-second freshness window;
 an unsupported Redis capability points to the backing store.
 

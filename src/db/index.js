@@ -1,11 +1,13 @@
 'use strict';
 
 const { Pool } = require('pg');
+const { performance } = require('perf_hooks');
 const env = require('../config/env');
+const runtimeMetrics = require('../metrics/runtime');
 
 const pool = new Pool({
   connectionString: env.DATABASE_URL,
-  max: 10,                   // keep pool small – Neon free tier
+  max: 10,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
   // Always use SSL for Neon; rejectUnauthorized:false trusts Neon's cert chain.
@@ -24,7 +26,12 @@ pool.on('error', (err) => {
  * @param {any[]}  params  Parameterised values
  */
 async function query(text, params) {
-  return pool.query(text, params);
+  const client = await connect();
+  try {
+    return await client.query(text, params);
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -43,7 +50,15 @@ async function query(text, params) {
  *   }
  */
 async function connect() {
-  return pool.connect();
+  const started = performance.now();
+  try {
+    const client = await pool.connect();
+    runtimeMetrics.record('database_pool_wait_ms', performance.now() - started);
+    return client;
+  } catch (error) {
+    runtimeMetrics.record('database_pool_wait_ms', performance.now() - started);
+    throw error;
+  }
 }
 
 module.exports = { query, connect, pool };

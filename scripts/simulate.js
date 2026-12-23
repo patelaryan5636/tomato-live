@@ -116,6 +116,18 @@ function percentile(values, fraction) {
   return sorted[Math.ceil(fraction * sorted.length) - 1];
 }
 
+function printPhaseTiming(label, values) {
+  const average = values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : null;
+  const p95 = percentile(values, 0.95);
+  const formatSeconds = (milliseconds) => `${(milliseconds / 1000).toFixed(2)} s`;
+  console.log(
+    `${label}: ${values.length} samples; average ${average === null ? 'n/a' : formatSeconds(average)}; ` +
+    `p95 ${p95 === null ? 'n/a' : formatSeconds(p95)}`
+  );
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -156,6 +168,12 @@ async function main() {
   const peakActiveByRider = new Map();
   const recordById = new Map();
   const orderIndexById = new Map();
+  const offerObservedAtById = new Map();
+  const phaseDurations = {
+    readyToOfferMs: [],
+    offerToAcceptMs: [],
+    acceptedToDeliveredMs: [],
+  };
   const ignoredOfferIds = new Set();
   const deliberatelyIgnoredOrders = new Set();
   const records = [];
@@ -311,6 +329,9 @@ async function main() {
       customer,
       id: null,
       readyAt: null,
+      firstOfferObservedAt: null,
+      readyToOfferRecorded: false,
+      acceptedAt: null,
       deliveryDone: false,
     };
 
@@ -382,7 +403,15 @@ async function main() {
     });
     const orderReady = ready.ok && ready.body?.status === 'READY';
     recordStep('ready', orderReady, ready, 'Status response was not READY');
-    if (orderReady) record.readyAt = Date.now();
+    if (orderReady) {
+      record.readyAt = Date.now();
+      if (record.firstOfferObservedAt !== null && !record.readyToOfferRecorded) {
+        phaseDurations.readyToOfferMs.push(
+          Math.max(0, record.firstOfferObservedAt - record.readyAt)
+        );
+        record.readyToOfferRecorded = true;
+      }
+    }
   }
 
   async function riderPollLoop(rider) {
@@ -397,6 +426,20 @@ async function main() {
       if (offersPolled) {
         for (const offer of response.body.offers) {
           if (stopping) break;
+          if (!offerObservedAtById.has(offer.offer_id)) {
+            const observedAt = Date.now();
+            offerObservedAtById.set(offer.offer_id, observedAt);
+            const observedRecord = recordById.get(offer.order_id);
+            if (observedRecord && observedRecord.firstOfferObservedAt === null) {
+              observedRecord.firstOfferObservedAt = observedAt;
+              if (observedRecord.readyAt !== null && !observedRecord.readyToOfferRecorded) {
+                phaseDurations.readyToOfferMs.push(
+                  Math.max(0, observedAt - observedRecord.readyAt)
+                );
+                observedRecord.readyToOfferRecorded = true;
+              }
+            }
+          }
           const orderIndex = orderIndexById.get(offer.order_id);
           if (ignoredOfferIds.has(offer.offer_id)) continue;
           if (
@@ -435,8 +478,16 @@ async function main() {
           }
 
           const record = recordById.get(offer.order_id);
+          const acceptedAt = Date.now();
+          const offerObservedAt = offerObservedAtById.get(offer.offer_id);
+          if (offerObservedAt !== undefined) {
+            phaseDurations.offerToAcceptMs.push(
+              Math.max(0, acceptedAt - offerObservedAt)
+            );
+          }
           if (record && record.assignedAt === undefined) {
-            record.assignedAt = Date.now();
+            record.assignedAt = acceptedAt;
+            record.acceptedAt = acceptedAt;
           }
           if (assignedRiderId) {
             if (!activeOrdersByRider.has(assignedRiderId)) {
@@ -466,7 +517,14 @@ async function main() {
           const orderDelivered = delivered.ok && delivered.body?.status === 'DELIVERED';
           recordStep('deliver', orderDelivered, delivered, 'Status response was not DELIVERED');
           if (orderDelivered) {
-            if (record) record.deliveryDone = true;
+            if (record) {
+              record.deliveryDone = true;
+              if (record.acceptedAt !== null) {
+                phaseDurations.acceptedToDeliveredMs.push(
+                  Math.max(0, Date.now() - record.acceptedAt)
+                );
+              }
+            }
             activeOrdersByRider.get(assignedRiderId)?.delete(offer.order_id);
           }
         }
@@ -615,6 +673,12 @@ async function main() {
   console.log(`Capacity violations: ${capacityViolations}`);
   console.log(`Average assignment time: ${averageAssignmentMs === null ? 'n/a' : `${(averageAssignmentMs / 1000).toFixed(2)} s`}`);
   console.log(`p95 assignment time: ${p95AssignmentMs === null ? 'n/a' : `${(p95AssignmentMs / 1000).toFixed(2)} s`}`);
+  printPhaseTiming(
+    'READY to offer created (first-poll observation proxy)',
+    phaseDurations.readyToOfferMs
+  );
+  printPhaseTiming('Offer created to accepted (first-poll observation proxy)', phaseDurations.offerToAcceptMs);
+  printPhaseTiming('Accepted to delivered', phaseDurations.acceptedToDeliveredMs);
   console.log(`Error count by status code: ${sortedErrors.length ? sortedErrors.map(([status, count]) => `${status}=${count}`).join(', ') : 'none'}`);
   console.log(`Offers deliberately ignored: ${deliberateIgnores}`);
   if (errorSamples.length) {

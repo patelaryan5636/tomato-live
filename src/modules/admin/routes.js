@@ -3,13 +3,15 @@
 const express = require('express');
 const { authenticate, requireRole } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
+const db = require('../../db/index');
+const runtimeMetrics = require('../../metrics/runtime');
 const { getDelayReport } = require('./service');
 const { getSurgeState } = require('../dispatch/bonus');
 const redis = require('../../redis');
 const { LASTSEEN_KEY } = require('../riders/location');
 const { PENDING_DISPATCH_KEY } = require('../dispatch/service');
-const { isWorkerReady } = require('../dispatch/worker');
-const { dispatchQueue } = require('../../queue');
+const { isWorkerReady, WORKER_CONCURRENCY } = require('../dispatch/worker');
+const { dispatchQueue, DISPATCH_QUEUED_KEY } = require('../../queue');
 const { resetEvalData } = require('./reset');
 
 const router = express.Router();
@@ -55,11 +57,21 @@ router.get('/bonus-status', authenticate, requireRole('admin'), async (_req, res
 router.get('/dispatch-debug', authenticate, requireRole('admin'), async (_req, res, next) => {
   try {
     const now = Math.floor(Date.now() / 1000);
-    const [queueCounts, onlineRiders, dispatchPending, redisInfo, memoryInfo, geoSearch, lua] =
+    const [
+      queueCounts,
+      onlineRiders,
+      dispatchPending,
+      scheduledDispatchJobs,
+      redisInfo,
+      memoryInfo,
+      geoSearch,
+      lua,
+    ] =
       await Promise.all([
         dispatchQueue.getJobCounts(...QUEUE_COUNT_TYPES),
         redis.zcount(LASTSEEN_KEY, now - 60, '+inf'),
         redis.scard(PENDING_DISPATCH_KEY),
+        redis.scard(DISPATCH_QUEUED_KEY),
         redis.info('server'),
         redis.info('memory'),
         supportsCommand(() => redis.call(
@@ -84,6 +96,8 @@ router.get('/dispatch-debug', authenticate, requireRole('admin'), async (_req, r
       ),
       online_riders: onlineRiders,
       dispatch_pending: dispatchPending,
+      scheduled_dispatch_jobs: scheduledDispatchJobs,
+      performance: runtimeMetrics.getSnapshot(db.pool, WORKER_CONCURRENCY),
       redis: {
         version: version ? version[1] : null,
         geosearch_supported: geoSearch,

@@ -6,6 +6,8 @@ const { createError } = require('../../middleware/errorHandler');
 const { createOrderSchema, updateStatusSchema } = require('./schema');
 const { createOrder, getOrder, updateOrderStatus } = require('./service');
 const { addToDispatchSet, removeFromDispatchSet } = require('../dispatch/service');
+const { triggerDispatch } = require('../dispatch/scheduler');
+const { removeCachedRiderOffer } = require('../riders/offerCache');
 const { publishOrderEvent } = require('../tracking/pubsub');
 
 const router = express.Router();
@@ -65,12 +67,19 @@ router.post('/:id/status', async (req, res, next) => {
 
     // Queue dispatch only after the status transaction commits. The worker
     // performs dispatch; HTTP requests never do.
-    const onStatusCommitted = async (orderId, status) => {
+    const onStatusCommitted = async (orderId, status, expiredOffers = []) => {
       try {
         if (status === 'READY') {
           await addToDispatchSet(orderId);
+          triggerDispatch('order became ready');
         } else {
           await removeFromDispatchSet(orderId);
+          await Promise.all(expiredOffers.map((offer) =>
+            removeCachedRiderOffer(offer.rider_id, offer.id, orderId)
+          ));
+          triggerDispatch(status === 'DELIVERED'
+            ? 'rider capacity freed'
+            : 'order cancelled');
         }
       } catch (err) {
         console.error('Dispatch status handling failed for order', orderId, err.message);

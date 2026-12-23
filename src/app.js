@@ -20,7 +20,12 @@ const app = express();
 app.set('trust proxy', 1);
 
 // ─── Request logging ──────────────────────────────────────────────────────────
-app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+app.use(morgan(
+  env.NODE_ENV === 'production' ? 'tiny' : 'dev',
+  env.NODE_ENV === 'production'
+    ? { skip: (_req, res) => res.statusCode < 400 }
+    : undefined
+));
 
 // ─── Body parsing ─────────────────────────────────────────────────────────────
 // NOTE: /api/payments/webhook uses raw body – that router must register its own

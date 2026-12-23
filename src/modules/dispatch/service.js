@@ -17,6 +17,11 @@ const db    = require('../../db/index');
 const redis = require('../../redis/index');
 const { findNearbyRiders } = require('../riders/location');
 const {
+  cacheRiderOffer,
+  removeCachedRiderOffer,
+} = require('../riders/offerCache');
+const { triggerDispatch } = require('./scheduler');
+const {
   scheduleExpiry,
   DISPATCH_ROUNDS_KEY,
 } = require('../../queue/index');
@@ -72,31 +77,43 @@ async function rebuildDispatchSet() {
 // ─── Create offer ─────────────────────────────────────────────────────────────
 
 async function tryCreateOffer(orderId, attemptRound) {
-  // RT-1: cheap pre-check (no lock, no transaction)
   const { rows: orderRows } = await db.query(
-    `SELECT id, status, rider_id, pickup_lat, pickup_lng FROM orders WHERE id = $1`,
-    [orderId]
+    `SELECT o.id, o.status, o.rider_id, o.pickup_lat, o.pickup_lng,
+            EXISTS (
+              SELECT 1 FROM offers f
+              WHERE f.order_id = o.id
+                AND f.status = 'PENDING'
+                AND f.expires_at > now()
+            ) AS has_live_offer,
+            NOT EXISTS (
+              SELECT 1
+              FROM orders older
+              WHERE older.status = 'READY'
+                AND older.rider_id IS NULL
+                AND (older.created_at, older.id) < (o.created_at, o.id)
+                AND NOT EXISTS (
+                  SELECT 1 FROM offers f
+                  WHERE f.order_id = older.id
+                    AND f.status = 'PENDING'
+                    AND f.expires_at > now()
+                )
+            ) AS is_oldest,
+            COALESCE(ARRAY(
+              SELECT f.rider_id::text
+              FROM offers f
+              WHERE f.order_id = o.id
+                AND f.dispatch_round = $2
+            ), ARRAY[]::text[]) AS already_offered_riders
+     FROM orders o
+     WHERE o.id = $1`,
+    [orderId, attemptRound]
   );
   if (!orderRows.length) return { offered: false, reason: 'NOT_FOUND' };
   const order = orderRows[0];
   if (order.status !== 'READY' || order.rider_id !== null)
     return { offered: false, reason: 'NOT_READY' };
-
-  const oldest = await db.query(
-    `SELECT o.id
-     FROM orders o
-     WHERE o.status = 'READY'
-       AND o.rider_id IS NULL
-       AND NOT EXISTS (
-         SELECT 1 FROM offers f
-         WHERE f.order_id = o.id
-           AND f.status = 'PENDING'
-           AND f.expires_at > now()
-       )
-     ORDER BY o.created_at ASC, o.id ASC
-     LIMIT 1`
-  );
-  if (oldest.rows.length && oldest.rows[0].id !== orderId) {
+  if (order.has_live_offer) return { offered: false, reason: 'OFFER_EXISTS' };
+  if (!order.is_oldest) {
     return { offered: false, reason: 'WAITING_FOR_OLDER_ORDER' };
   }
 
@@ -111,17 +128,14 @@ async function tryCreateOffer(orderId, attemptRound) {
   if (!nearby.length) return { offered: false, reason: 'NO_RIDER' };
 
   // Only riders already offered this order in this round are excluded.
-  const { rows: alreadyRows } = await db.query(
-    `SELECT rider_id FROM offers WHERE order_id = $1 AND dispatch_round = $2`,
-    [orderId, attemptRound]
-  );
-  const alreadyOffered = new Set(alreadyRows.map((r) => r.rider_id));
+  const alreadyOffered = new Set(order.already_offered_riders || []);
   let batchFailure = null;
 
   for (const { id: riderId } of nearby) {
     if (alreadyOffered.has(riderId)) continue;
     const result = await tryOfferOneRider(orderId, riderId, attemptRound);
     if (result.offered) {
+      await cacheRiderOffer(riderId, result.offerId, orderId, result.expiresAt);
       await scheduleExpiry(orderId, result.offerId, attemptRound);
       await removeFromDispatchSet(orderId);
       return result;
@@ -210,7 +224,7 @@ async function tryOfferOneRider(orderId, riderId, attemptRound) {
            SELECT 1 FROM offers f
            WHERE f.order_id = $1 AND f.status = 'PENDING'
          )
-       RETURNING id`,
+       RETURNING id, expires_at`,
       [orderId, riderId, attemptRound]
     );
     if (!offerRows.length) {
@@ -219,7 +233,12 @@ async function tryOfferOneRider(orderId, riderId, attemptRound) {
     }
 
     await client.query('COMMIT');
-    return { offered: true, offerId: offerRows[0].id, riderId };
+    return {
+      offered: true,
+      offerId: offerRows[0].id,
+      riderId,
+      expiresAt: offerRows[0].expires_at,
+    };
 
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch (_) {}
@@ -292,6 +311,7 @@ async function acceptOffer(offerId, riderId) {
     // ── Idempotent repeat by same rider ──
     if (locked.offer_status === 'ACCEPTED' && locked.rider_id === riderId) {
       await client.query('ROLLBACK');
+      await removeCachedRiderOffer(riderId, offerId, locked.id);
       return locked;
     }
 
@@ -371,7 +391,9 @@ async function acceptOffer(offerId, riderId) {
     await client.query('COMMIT');
 
     // Redis cleanup (not a DB round-trip)
+    await removeCachedRiderOffer(riderId, offerId, locked.id);
     await removeFromDispatchSet(locked.id);
+    triggerDispatch('offer accepted');
 
     return updatedOrder[0];
 
@@ -383,9 +405,106 @@ async function acceptOffer(offerId, riderId) {
   }
 }
 
+async function declineOffer(offerId, riderId) {
+  const client = await db.connect();
+  let declined;
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `WITH order_lock AS MATERIALIZED (
+         SELECT o.id, o.status AS order_status, o.rider_id AS order_rider_id,
+                f.rider_id AS offer_rider_id, f.status AS offer_status,
+                f.expires_at, f.dispatch_round
+         FROM offers f
+         JOIN orders o ON o.id = f.order_id
+         WHERE f.id = $1
+         FOR UPDATE OF o
+       ),
+       rider_lock AS MATERIALIZED (
+         SELECT r.id
+         FROM riders r
+         WHERE r.id = $2
+           AND EXISTS (SELECT 1 FROM order_lock)
+         FOR UPDATE
+       ),
+       offer_lock AS MATERIALIZED (
+         SELECT f.id
+         FROM offers f
+         WHERE f.id = $1
+           AND EXISTS (SELECT 1 FROM order_lock)
+           AND EXISTS (SELECT 1 FROM rider_lock)
+         FOR UPDATE
+       )
+       SELECT order_lock.*,
+              rider_lock.id AS locked_rider_id,
+              offer_lock.id AS locked_offer_id
+       FROM order_lock
+       JOIN rider_lock ON rider_lock.id = $2
+       JOIN offer_lock ON offer_lock.id = $1`,
+      [offerId, riderId]
+    );
+    if (!rows.length) {
+      await client.query('ROLLBACK');
+      throw createError(404, 'OFFER_NOT_FOUND', 'Offer not found');
+    }
+
+    const locked = rows[0];
+    if (locked.offer_rider_id !== riderId) {
+      await client.query('ROLLBACK');
+      throw createError(403, 'FORBIDDEN', 'This offer does not belong to you');
+    }
+    if (
+      locked.offer_status !== 'PENDING' ||
+      new Date(locked.expires_at) <= new Date() ||
+      locked.order_status !== 'READY' ||
+      locked.order_rider_id !== null
+    ) {
+      await client.query('ROLLBACK');
+      throw createError(409, 'OFFER_UNAVAILABLE', 'This offer can no longer be declined');
+    }
+
+    const { rows: updated } = await client.query(
+      `UPDATE offers SET status = 'REJECTED'
+       WHERE id = $1 AND status = 'PENDING'
+       RETURNING id, order_id`,
+      [offerId]
+    );
+    if (!updated.length) {
+      await client.query('ROLLBACK');
+      throw createError(409, 'OFFER_UNAVAILABLE', 'This offer can no longer be declined');
+    }
+    await client.query(
+      `INSERT INTO order_events (order_id, event, actor_id, data)
+       VALUES ($1, 'OFFER_DECLINED', $2, $3)`,
+      [updated[0].order_id, riderId, JSON.stringify({ offer_id: offerId })]
+    );
+    await client.query('COMMIT');
+    declined = {
+      offerId: updated[0].id,
+      orderId: updated[0].order_id,
+      attemptRound: locked.dispatch_round,
+    };
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  await removeCachedRiderOffer(riderId, declined.offerId, declined.orderId);
+  await addToDispatchSet(declined.orderId, declined.attemptRound);
+  triggerDispatch('offer declined');
+  return {
+    offer_id: declined.offerId,
+    order_id: declined.orderId,
+    status: 'REJECTED',
+  };
+}
+
 module.exports = {
   tryCreateOffer,
   acceptOffer,
+  declineOffer,
   addToDispatchSet,
   advanceDispatchRound,
   removeFromDispatchSet,

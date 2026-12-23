@@ -5,6 +5,7 @@ process.env.ENABLE_EVAL = 'true';
 
 jest.mock('../src/redis', () => ({
   del: jest.fn().mockResolvedValue(4),
+  smembers: jest.fn().mockResolvedValue([]),
   status: 'end',
   quit: jest.fn(),
 }));
@@ -109,7 +110,9 @@ test('eval reset deletes eval data and riders while preserving admin users', asy
     'riders:geo',
     'riders:lastseen',
     'dispatch:pending',
-    'dispatch:rounds'
+    'dispatch:rounds',
+    'dispatch:queued',
+    'riders:offers:index'
   );
   expect(dispatchQueue.pause).toHaveBeenCalledTimes(1);
   expect(dispatchQueue.obliterate).toHaveBeenCalledTimes(1);

@@ -27,7 +27,9 @@ const { sweepOfflineRiders } = require('./modules/riders/location');
 const { startWorker, stopWorker } = require('./modules/dispatch/worker');
 const { startDispatchSweeper, stopDispatchSweeper } = require('./modules/dispatch/sweeper');
 const { rebuildDispatchSet } = require('./modules/dispatch/service');
+const { rebuildDispatchQueuedIndex } = require('./queue/index');
 const { closeTrackingSubscriptions } = require('./modules/tracking/pubsub');
+const runtimeMetrics = require('./metrics/runtime');
 
 // ── Offline rider sweeper ─────────────────────────────────────────────────────
 // Runs every SWEEPER_INTERVAL_MS (default 30 s in production, overridable for tests).
@@ -53,6 +55,8 @@ function startOfflineSweeper() {
 }
 
 async function start() {
+  runtimeMetrics.startEventLoopMonitoring();
+
   // 1. Run database migrations
   console.log('Running migrations…');
   await runMigrations();
@@ -67,6 +71,7 @@ async function start() {
 
   // 4. Rebuild dispatch:pending set from Postgres (runs once at startup)
   await rebuildDispatchSet();
+  await rebuildDispatchQueuedIndex();
 
   // 5. Start dispatch worker and safety-net sweeper
   startWorker();
@@ -84,6 +89,7 @@ async function start() {
     console.log(`\nReceived ${signal}. Shutting down…`);
     await stopWorker();
     stopDispatchSweeper();
+    runtimeMetrics.stopEventLoopMonitoring();
     server.close(async () => {
       await closeTrackingSubscriptions();
       await db.pool.end();

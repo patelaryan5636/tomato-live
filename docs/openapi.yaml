@@ -228,6 +228,7 @@ paths:
     get:
       tags: [riders]
       summary: Get pending offers for a rider
+      description: Reads an expiring Redis snapshot; accepting an offer always validates it in a PostgreSQL transaction.
       operationId: getRiderOffers
       security:
         - bearerAuth: []
@@ -272,6 +273,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Order'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /riders/{id}/offers/{offerId}/decline:
+    post:
+      tags: [riders]
+      summary: Decline a dispatch offer
+      operationId: declineOffer
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Offer declined and returned to dispatch
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offer_id, order_id, status]
+                properties:
+                  offer_id:
+                    type: string
+                  order_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [REJECTED]
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
@@ -469,6 +505,8 @@ paths:
                   - queue_counts
                   - online_riders
                   - dispatch_pending
+                  - scheduled_dispatch_jobs
+                  - performance
                   - redis
                 properties:
                   worker_ready:
@@ -491,6 +529,64 @@ paths:
                   dispatch_pending:
                     type: integer
                     description: Member count of the dispatch:pending Redis set
+                  scheduled_dispatch_jobs:
+                    type: integer
+                    description: Number of deduplicated offer-order jobs currently queued or active
+                  performance:
+                    type: object
+                    required:
+                      - event_loop_lag_ms
+                      - dispatch_job_duration_ms
+                      - request_latency_ms
+                      - database_pool_wait_ms
+                      - database_pool
+                      - worker_concurrency
+                    properties:
+                      event_loop_lag_ms:
+                        type: object
+                        properties:
+                          mean_ms:
+                            type: number
+                            nullable: true
+                          p95_ms:
+                            type: number
+                            nullable: true
+                          max_ms:
+                            type: number
+                            nullable: true
+                      dispatch_job_duration_ms:
+                        type: object
+                        properties:
+                          count:
+                            type: integer
+                          average_ms:
+                            type: number
+                            nullable: true
+                          p95_ms:
+                            type: number
+                            nullable: true
+                      request_latency_ms:
+                        type: object
+                        properties:
+                          offers:
+                            $ref: '#/components/schemas/TimingSummary'
+                          location:
+                            $ref: '#/components/schemas/TimingSummary'
+                      database_pool_wait_ms:
+                        $ref: '#/components/schemas/TimingSummary'
+                      database_pool:
+                        type: object
+                        properties:
+                          max:
+                            type: integer
+                          total:
+                            type: integer
+                          idle:
+                            type: integer
+                          waiting:
+                            type: integer
+                      worker_concurrency:
+                        type: integer
                   redis:
                     type: object
                     required: [version, geosearch_supported, lua_supported, memory]
@@ -602,6 +698,18 @@ components:
         type: string
 
   schemas:
+    TimingSummary:
+      type: object
+      required: [count, average_ms, p95_ms]
+      properties:
+        count:
+          type: integer
+        average_ms:
+          type: number
+          nullable: true
+        p95_ms:
+          type: number
+          nullable: true
     RegisterRequest:
       type: object
       required: [email, password, role, name]

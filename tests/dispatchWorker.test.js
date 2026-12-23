@@ -9,6 +9,12 @@ jest.mock('../src/modules/dispatch/service', () => ({
   advanceDispatchRound: jest.fn(),
   removeFromDispatchSet: jest.fn(),
 }));
+jest.mock('../src/modules/riders/offerCache', () => ({
+  removeCachedRiderOffer: jest.fn(),
+}));
+jest.mock('../src/modules/dispatch/scheduler', () => ({
+  triggerDispatch: jest.fn(),
+}));
 jest.mock('../src/queue/index', () => ({
   createQueueConnection: jest.fn(),
   DISPATCH_QUEUE_NAME: 'dispatch',
@@ -25,6 +31,7 @@ const {
   removeFromDispatchSet,
 } = require('../src/modules/dispatch/service');
 const db = require('../src/db/index');
+const { removeCachedRiderOffer } = require('../src/modules/riders/offerCache');
 const { processJob } = require('../src/modules/dispatch/worker');
 
 beforeEach(() => {
@@ -56,7 +63,7 @@ test('ALL_TRIED advances the round without creating a retry job', async () => {
 });
 
 test('expired offers return to pending for the bounded sweeper', async () => {
-  db.query.mockResolvedValue({ rowCount: 1 });
+  db.query.mockResolvedValue({ rowCount: 1, rows: [{ rider_id: 'rider-3' }] });
 
   await processJob({
     name: 'expire-offer',
@@ -64,4 +71,9 @@ test('expired offers return to pending for the bounded sweeper', async () => {
   });
 
   expect(addToDispatchSet).toHaveBeenCalledWith('order-3', 5);
+  expect(removeCachedRiderOffer).toHaveBeenCalledWith(
+    'rider-3',
+    'offer-3',
+    'order-3'
+  );
 });

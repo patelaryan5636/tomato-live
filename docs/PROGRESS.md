@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-23 (bounded dispatch backlog and eval reset)
+Last updated: 2026-12-23 (dispatch throughput and performance instrumentation)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -244,3 +244,15 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 - **Validation:** Focused sweeper, worker, admin-debug, and isolated-reset tests passed 9/9 against the safety-checked test database; JavaScript syntax checks, OpenAPI YAML parsing, and `git diff --check` passed. An initial standalone reset test emitted a `TLSWRAP` open-handle diagnostic from the remote test DB connection; the grouped rerun completed without that diagnostic.
 - **Validation limitation:** Did not run the full suite or three dispatch-race repetitions because the configured Upstash test Redis had already returned `max requests limit exceeded`; no additional test traffic was sent to it.
 - **What broke:** The prior sweeper enqueued every pending order on every tick, while NO_RIDER jobs also re-enqueued themselves. That caused pending-order backlogs to grow even when there were no fresh riders. The new flow only feeds work when riders are fresh and never self-retries a no-rider job.
+
+### Dispatch throughput and performance instrumentation
+- **Status:** ✅ Done (2026-12-23)
+- **What changed:**
+  - Rider offer polling now reads each rider's expiring Redis sorted set, returning only `{offer_id, order_id}` without a PostgreSQL query on the normal poll path. PostgreSQL transactions remain authoritative for acceptance; cache entries are removed on accept, decline, expiry, and cancellation.
+  - Dispatch scheduling is event-driven after READY commits, offer expiry/decline, rider capacity release, and rider comeback. The 5-second sweeper remains a safety net. The scheduler checks fresh riders first, reconciles its queued-job index, then queues oldest eligible orders up to two jobs per fresh rider with stable round-based job IDs.
+  - Location GEO and last-seen writes are atomic in Redis; nearby-rider freshness is fetched in one batched `ZMSCORE`.
+  - Added bounded rolling metrics for event-loop delay, dispatch job duration, offers/location request latency, and PostgreSQL pool wait. `GET /api/admin/dispatch-debug` reports those summaries, pool/worker capacity, scheduled dispatch jobs, queue/rider state, and Redis memory/capabilities.
+  - Production request logging stays light; the SSE stream remains uncompressed. The simulator prints READY-to-offer, offer-to-accept, and accept-to-delivery timings; offer creation is estimated by the first poll that observes it.
+  - PostgreSQL pool max and dispatch worker concurrency are both 10. Offer/status query paths were consolidated where transaction and safety invariants allow.
+- **Tests:** Added Redis-cache/no-Postgres poll coverage, cache expiry/removal checks, bounded event scheduler and oldest-first coverage, atomic location/freshness checks, DB round-trip checks for offer creation and READY, metrics summary tests, and simulator phase timing coverage. Existing dispatch race tests remain part of the full suite.
+- **Validation:** Full suite passed 210/210 tests across 18 suites. After adding the explicit cancellation-cache cleanup case, `tests/riders.test.js` passed 31/31; syntax checks, OpenAPI YAML parsing, and `git diff --check` passed.

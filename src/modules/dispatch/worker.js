@@ -11,6 +11,10 @@
  */
 
 const { Worker } = require('bullmq');
+const { performance } = require('perf_hooks');
+const runtimeMetrics = require('../../metrics/runtime');
+const { removeCachedRiderOffer } = require('../riders/offerCache');
+const { triggerDispatch } = require('./scheduler');
 const {
   tryCreateOffer,
   addToDispatchSet,
@@ -19,59 +23,67 @@ const {
 } = require('./service');
 const {
   createQueueConnection,
+  releaseDispatchJob,
   DISPATCH_QUEUE_NAME,
   DISPATCH_QUEUE_PREFIX,
 } = require('../../queue/index');
 const db = require('../../db/index');
 
+const WORKER_CONCURRENCY = 10;
 let workerInstance = null;
 let workerReady = false;
 
 async function processJob(job) {
+  const started = performance.now();
+  try {
+    return await processJobWork(job);
+  } finally {
+    runtimeMetrics.record(
+      'dispatch_job_duration_ms',
+      performance.now() - started
+    );
+  }
+}
+
+async function processJobWork(job) {
   const { name, data } = job;
   const orderId = data?.orderId;
-  if (orderId) console.log(`Dispatch job received for order ${orderId}`);
 
   if (name === 'offer-order') {
     const { orderId, attemptRound = 0 } = data;
+    console.log(`Dispatch job received for order ${orderId}`);
 
     const result = await tryCreateOffer(orderId, attemptRound);
 
     if (result.offered) {
-      // Offer created — expiry job already scheduled inside tryCreateOffer
-      console.log(`Offer created for order ${orderId}; rider ${result.riderId}`);
-      // The order leaves dispatch:pending until its expiry job needs to retry.
-      return;
+      console.log(`Dispatch offer created for order ${orderId}`);
+      return { scheduleMore: true };
     }
 
-    console.log(`Dispatch job for order ${orderId} did not create an offer: ${result.reason}`);
     switch (result.reason) {
       case 'NOT_READY':
       case 'NOT_FOUND':
-        // Order is gone or no longer needs dispatch
         await removeFromDispatchSet(orderId);
-        return;
+        return { scheduleMore: true };
 
       case 'NO_RIDER':
-        console.log(`No riders found for order ${orderId}; leaving it pending for the sweeper`);
-        return;
+        console.log(`No riders found for order ${orderId}`);
+        return { scheduleMore: false };
 
       case 'ALL_TRIED':
-        console.log(`Dispatch: all riders tried for ${orderId}; advancing its round`);
         await advanceDispatchRound(orderId, attemptRound);
-        return;
+        return { scheduleMore: false };
 
       case 'WAITING_FOR_OLDER_ORDER':
-        // The bounded sweeper will enqueue it again after older work advances.
-        return;
+        return { scheduleMore: false };
 
       case 'OFFER_EXISTS':
-        // Another worker already created the live offer for this order.
         await removeFromDispatchSet(orderId);
-        return;
+        return { scheduleMore: true };
 
       default:
         await removeFromDispatchSet(orderId);
+        return { scheduleMore: true };
     }
   }
 
@@ -82,19 +94,21 @@ async function processJob(job) {
     const result = await db.query(
       `UPDATE offers SET status = 'EXPIRED'
        WHERE id = $1 AND status = 'PENDING'
-       RETURNING id`,
+       RETURNING id, rider_id`,
       [offerId]
     );
 
     if (result.rowCount > 0) {
-      console.log(`Dispatch: offer ${offerId} expired for order ${orderId}`);
-      // The bounded sweeper will enqueue the pending order.
+      await removeCachedRiderOffer(result.rows[0].rider_id, offerId, orderId);
       await addToDispatchSet(orderId, attemptRound);
+      return { scheduleMore: true };
     } else {
-      // Offer was already accepted or expired elsewhere — nothing to do
       await removeFromDispatchSet(orderId);
+      return { scheduleMore: false };
     }
   }
+
+  return { scheduleMore: false };
 }
 
 function startWorker() {
@@ -103,7 +117,7 @@ function startWorker() {
   workerInstance = new Worker(DISPATCH_QUEUE_NAME, processJob, {
     connection:  conn,
     prefix: DISPATCH_QUEUE_PREFIX,
-    concurrency: 10,  // process up to 10 jobs concurrently
+    concurrency: WORKER_CONCURRENCY,
   });
 
   workerInstance.on('ready', () => {
@@ -116,6 +130,24 @@ function startWorker() {
       `Dispatch worker job failed [${job?.name}, ${job?.id}]:`,
       err.message
     );
+    if (job?.name === 'offer-order') {
+      releaseDispatchJob(job.id).catch((releaseError) => {
+        console.error('Dispatch job slot release failed:', releaseError.message);
+      });
+    }
+  });
+
+  workerInstance.on('completed', (job, result) => {
+    const release = job?.name === 'offer-order'
+      ? releaseDispatchJob(job.id)
+      : Promise.resolve();
+    release
+      .then(() => {
+        if (result?.scheduleMore) triggerDispatch('job completion');
+      })
+      .catch((err) => {
+        console.error('Dispatch job completion handling failed:', err.message);
+      });
   });
 
   workerInstance.on('error', (err) => {
@@ -153,4 +185,5 @@ module.exports = {
   pauseWorker,
   resumeWorker,
   processJob,
+  WORKER_CONCURRENCY,
 };

@@ -18,8 +18,8 @@ let redis;
 
 let tryCreateOffer, acceptOffer, addToDispatchSet,
     removeFromDispatchSet, rebuildDispatchSet, PENDING_DISPATCH_KEY,
-    DISPATCH_ROUNDS_KEY;
-let sweepDispatchPending, enqueueDispatchSpy;
+      DISPATCH_ROUNDS_KEY;
+let sweepDispatchPending, enqueueDispatchBatchSpy;
 
 let customerId, restaurantId, rider1Id, rider2Id;
 let rider1Token, rider2Token, restaurantToken;
@@ -31,6 +31,12 @@ const BASE_LNG = 77.5946;
 beforeAll(async () => {
   await testDb.setup();
   redis = await testRedis.connect();
+
+  const queue = require('../src/queue/index');
+  enqueueDispatchBatchSpy = jest.spyOn(queue, 'enqueueDispatchBatch').mockResolvedValue([]);
+  const { signToken } = require('../src/modules/auth/jwt');
+  adminToken = signToken({ id: '00000000-0000-0000-0000-000000000001', role: 'admin' });
+
   app = getApp();
 
   // Load after DB patch
@@ -38,10 +44,6 @@ beforeAll(async () => {
      removeFromDispatchSet, rebuildDispatchSet, PENDING_DISPATCH_KEY,
      DISPATCH_ROUNDS_KEY }
     = require('../src/modules/dispatch/service'));
-  const queue = require('../src/queue/index');
-  const { signToken } = require('../src/modules/auth/jwt');
-  adminToken = signToken({ id: '00000000-0000-0000-0000-000000000001', role: 'admin' });
-  enqueueDispatchSpy = jest.spyOn(queue, 'enqueueDispatch').mockResolvedValue();
   ({ sweepDispatchPending } = require('../src/modules/dispatch/sweeper'));
 
   let r;
@@ -75,11 +77,11 @@ afterAll(async () => {
     if (redis) {
       await redis.del('riders:geo');
       await redis.del('riders:lastseen');
-      await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
+      await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY, 'dispatch:queued');
     }
   } finally {
     try {
-      if (enqueueDispatchSpy) enqueueDispatchSpy.mockRestore();
+      if (enqueueDispatchBatchSpy) enqueueDispatchBatchSpy.mockRestore();
       await testRedis.disconnect();
     } finally {
       await testDb.teardown();
@@ -705,12 +707,12 @@ describe('dispatch:pending safety-net set', () => {
     const db = require('../src/db/index');
     await redis.del(PENDING_DISPATCH_KEY);
     await redis.del(DISPATCH_ROUNDS_KEY);
-    enqueueDispatchSpy.mockClear();
+    enqueueDispatchBatchSpy.mockClear();
     const query = jest.spyOn(db, 'query');
     try {
       await sweepDispatchPending();
       expect(query).not.toHaveBeenCalled();
-      expect(enqueueDispatchSpy).not.toHaveBeenCalled();
+      expect(enqueueDispatchBatchSpy).not.toHaveBeenCalled();
     } finally {
       query.mockRestore();
     }
@@ -720,16 +722,27 @@ describe('dispatch:pending safety-net set', () => {
     const orderId = await createReadyOrder();
     const now = Math.floor(Date.now() / 1000);
     const previousLastSeen = await redis.zscore('riders:lastseen', rider1Id);
-    await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
+    await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY, 'dispatch:queued');
     await redis.zadd('riders:lastseen', now, rider1Id);
     await redis.sadd(PENDING_DISPATCH_KEY, orderId);
     await redis.hset(DISPATCH_ROUNDS_KEY, orderId, 3);
-    enqueueDispatchSpy.mockClear();
+    enqueueDispatchBatchSpy.mockClear();
 
-    await sweepDispatchPending();
+    expect(await redis.zscore('riders:lastseen', rider1Id)).not.toBeNull();
+    expect(await redis.smembers(PENDING_DISPATCH_KEY)).toContain(orderId);
+    expect(await redis.smembers('dispatch:queued')).toEqual([]);
+    const pendingOrder = await testDb.query(
+      'SELECT status, rider_id FROM orders WHERE id = $1',
+      [orderId]
+    );
+    expect(pendingOrder.rows[0]).toMatchObject({ status: 'READY', rider_id: null });
 
-    expect(enqueueDispatchSpy).toHaveBeenCalledTimes(1);
-    expect(enqueueDispatchSpy).toHaveBeenCalledWith(orderId, 3);
+    await expect(sweepDispatchPending()).resolves.toBe(1);
+
+    expect(enqueueDispatchBatchSpy).toHaveBeenCalledTimes(1);
+    expect(enqueueDispatchBatchSpy).toHaveBeenCalledWith([
+      { orderId, attemptRound: 3 },
+    ]);
     await redis.del(PENDING_DISPATCH_KEY, DISPATCH_ROUNDS_KEY);
     if (previousLastSeen) {
       await redis.zadd('riders:lastseen', previousLastSeen, rider1Id);

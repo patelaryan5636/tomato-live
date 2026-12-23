@@ -210,6 +210,83 @@ const TRANSITIONS = {
   CANCELLED:  {},
 };
 
+async function updateOrderReady(orderId, actor, onStatusCommitted) {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `WITH locked AS MATERIALIZED (
+         SELECT * FROM orders WHERE id = $1 FOR UPDATE
+       ),
+       updated AS (
+         UPDATE orders o
+         SET status = 'READY', updated_at = now()
+         FROM locked l
+         WHERE o.id = l.id
+           AND l.status = 'ACCEPTED'
+           AND $2 = 'restaurant'
+           AND l.restaurant_id = $3
+         RETURNING o.*
+       ),
+       logged AS (
+         INSERT INTO order_events (order_id, event, actor_id, data)
+         SELECT id, 'READY', $3, $4
+         FROM updated
+         RETURNING order_id
+       )
+       SELECT locked.*,
+              updated.status AS updated_status,
+              updated.updated_at AS ready_updated_at,
+              (logged.order_id IS NOT NULL) AS changed
+       FROM locked
+       LEFT JOIN updated ON updated.id = locked.id
+       LEFT JOIN logged ON logged.order_id = locked.id`,
+      [orderId, actor.role, actor.id, JSON.stringify({ from: 'ACCEPTED' })]
+    );
+    if (rows.length === 0) {
+      await client.query('ROLLBACK');
+      throw createError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    }
+
+    const order = rows[0];
+    if (!order.changed) {
+      await client.query('ROLLBACK');
+      const allowed = TRANSITIONS[order.status]?.READY;
+      if (!allowed) {
+        throw createError(409, 'INVALID_TRANSITION',
+          `Cannot transition from ${order.status} to READY`);
+      }
+      if (!allowed.includes(actor.role)) {
+        throw createError(409, 'INVALID_TRANSITION',
+          `Cannot transition from ${order.status} to READY as ${actor.role}`);
+      }
+      if (actor.role === 'restaurant' && order.restaurant_id !== actor.id) {
+        throw createError(403, 'FORBIDDEN', 'You do not own this order');
+      }
+      throw createError(409, 'INVALID_TRANSITION',
+        `Cannot transition from ${order.status} to READY`);
+    }
+
+    await client.query('COMMIT');
+    const updatedOrder = formatOrder({
+      ...order,
+      status: order.updated_status,
+      updated_at: order.ready_updated_at,
+    });
+    if (typeof onStatusCommitted === 'function') {
+      Promise.resolve(onStatusCommitted(orderId, 'READY', [])).catch((err) => {
+        console.error('Dispatch status handling failed for order', orderId, err.message);
+      });
+    }
+    return updatedOrder;
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * Advance an order's status.
  * Runs inside a transaction with SELECT ... FOR UPDATE.
@@ -217,7 +294,12 @@ const TRANSITIONS = {
  * Calls onStatusCommitted(orderId, status) after commit for dispatch cleanup.
  */
 async function updateOrderStatus(orderId, newStatus, actor, onStatusCommitted) {
+  if (newStatus === 'READY') {
+    return updateOrderReady(orderId, actor, onStatusCommitted);
+  }
+
   const client = await db.connect();
+  let expiredOffers = [];
   try {
     await client.query('BEGIN');
 
@@ -307,11 +389,13 @@ async function updateOrderStatus(orderId, newStatus, actor, onStatusCommitted) {
 
       // Pending offers must expire even when cancellation happens before
       // any rider accepts and the order has no assigned rider.
-      await client.query(
+      const expiredResult = await client.query(
         `UPDATE offers SET status = 'EXPIRED'
-         WHERE order_id = $1 AND status = 'PENDING'`,
+         WHERE order_id = $1 AND status = 'PENDING'
+         RETURNING id, rider_id`,
         [orderId]
       );
+      expiredOffers = expiredResult.rows || [];
     }
 
     await client.query('COMMIT');
@@ -319,7 +403,7 @@ async function updateOrderStatus(orderId, newStatus, actor, onStatusCommitted) {
     // Dispatch work is enqueued only after commit; the BullMQ worker performs it.
     if (typeof onStatusCommitted === 'function' &&
         ['READY', 'DELIVERED', 'CANCELLED'].includes(newStatus)) {
-      onStatusCommitted(orderId, newStatus).catch((err) => {
+      Promise.resolve(onStatusCommitted(orderId, newStatus, expiredOffers)).catch((err) => {
         console.error('Dispatch status handling failed for order', orderId, err.message);
       });
     }

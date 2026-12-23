@@ -17,33 +17,30 @@ function getSurgeLevel(waitingOrders, freeRiders) {
 
 async function getSurgeState() {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const [waitingResult, onlineRiderIds] = await Promise.all([
-    db.query(
-      `SELECT COUNT(*)::int AS count
-       FROM orders
-       WHERE status = 'READY' AND rider_id IS NULL`
-    ),
-    redis.zrangebyscore(LASTSEEN_KEY, nowSeconds - 60, '+inf'),
-  ]);
-  const waitingOrders = waitingResult.rows[0].count;
-
-  let freeRiders = 0;
-  if (onlineRiderIds.length) {
-    const freeResult = await db.query(
-      `SELECT COUNT(*)::int AS count
-       FROM riders r
-       WHERE r.id = ANY($1::uuid[])
-         AND r.active_count + (
-           SELECT COUNT(*)
-           FROM offers f
-           WHERE f.rider_id = r.id
-             AND f.status = 'PENDING'
-             AND f.expires_at > now()
-         ) < r.capacity`,
-      [onlineRiderIds]
-    );
-    freeRiders = freeResult.rows[0].count;
-  }
+  const onlineRiderIds = await redis.zrangebyscore(
+    LASTSEEN_KEY,
+    nowSeconds - 60,
+    '+inf'
+  );
+  const { rows } = await db.query(
+    `SELECT
+       (SELECT COUNT(*)::int
+        FROM orders
+        WHERE status = 'READY' AND rider_id IS NULL) AS waiting_orders,
+       (SELECT COUNT(*)::int
+        FROM riders r
+        WHERE r.id = ANY($1::uuid[])
+          AND r.active_count + (
+            SELECT COUNT(*)
+            FROM offers f
+            WHERE f.rider_id = r.id
+              AND f.status = 'PENDING'
+              AND f.expires_at > now()
+          ) < r.capacity) AS free_riders`,
+    [onlineRiderIds]
+  );
+  const waitingOrders = rows[0].waiting_orders;
+  const freeRiders = rows[0].free_riders;
 
   const level = getSurgeLevel(waitingOrders, freeRiders);
   const baseRadius = env.DISPATCH_RADIUS_KM || 5;

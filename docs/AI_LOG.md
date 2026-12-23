@@ -561,3 +561,26 @@ Sample errors:
 
 ### Human instruction
 - No commit or push was made, per request.
+
+## 2026-12-23 — Dispatch throughput and instrumentation
+
+### What AI changed
+- Replaced normal rider offer polling's PostgreSQL query with a per-rider Redis sorted-set cache containing offer/order IDs and expiry scores. Kept PostgreSQL acceptance transactional and wired cache removal for accepted, declined, expired, and cancelled offers.
+- Added event-driven dispatch wakeups after READY commits, offer expiry/decline, rider-capacity release, and rider comeback. The scheduler checks rider freshness before pending work, reconciles the queued-job index, and enqueues oldest eligible orders up to the fresh-rider × 2 bound. Stable order/round job IDs and the 5-second safety net remain.
+- Batched rider freshness lookups with `ZMSCORE` and made GEO/last-seen updates atomic with Redis Lua.
+- Added rolling event-loop, dispatch-job, offers/location request, and DB pool-wait measurements to the admin dispatch-debug endpoint. Kept pool max and worker concurrency at 10 and changed production HTTP logging to skip successful requests.
+- Consolidated the offer precheck and READY transition SQL paths. Added simulator timing summaries for READY-to-offer, offer-to-accept, and accept-to-delivery; offer creation is explicitly a first-poll observation estimate.
+- Updated OpenAPI, README, and progress notes; added focused cache, scheduler, query-count, metrics, and simulator tests.
+
+### What broke
+- The first full run exposed an integration-test spy installed after app route loading, so the scheduler had already captured the unspied queue function. Installed the spy before loading the app and explicitly clear `dispatch:queued` in the fixture to keep runs isolated.
+- A rider acceptance test attempted to create multiple PENDING offers for one order, which violates the existing partial unique index. Removed that invalid test; added per-test Redis offer-cache cleanup so the decline assertion does not include an unrelated offer retained by the preceding wrong-rider test.
+- The initial dispatch and rider integration run had 3 failing assertions (the two test-isolation issues above plus the invalid multi-pending-offer setup); the focused simulator, scheduler, metrics, cache, and SQL tests passed. A final full-suite result is pending.
+
+### Validation
+- Initial full-suite attempt: 207/210 passed; it identified the test issues documented above.
+- After fixing the test setup, the full suite passed 210/210 tests across 18 suites, including the dispatch race tests. The explicit cancellation-cache cleanup case was then added and `tests/riders.test.js` passed 31/31.
+- Changed JavaScript syntax checks, OpenAPI YAML parsing, and `git diff --check` passed.
+
+### Human checked
+- Pending — no production load test or live deployment changes were made as part of this throughput implementation.

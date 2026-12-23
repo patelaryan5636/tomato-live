@@ -6,12 +6,14 @@ const redis = require('../../redis');
 const { dispatchQueue } = require('../../queue');
 const { pauseWorker, resumeWorker } = require('../dispatch/worker');
 const { createError } = require('../../middleware/errorHandler');
+const { riderOffersKey, OFFER_CACHE_INDEX_KEY } = require('../riders/offerCache');
 
 const REDIS_KEYS_TO_CLEAR = [
   'riders:geo',
   'riders:lastseen',
   'dispatch:pending',
   'dispatch:rounds',
+  'dispatch:queued',
 ];
 const ACTIVE_JOB_DRAIN_TIMEOUT_MS = 30_000;
 const ACTIVE_JOB_POLL_INTERVAL_MS = 100;
@@ -69,7 +71,12 @@ async function resetEvalData() {
 
     await clearEvalDatabase();
     await dispatchQueue.obliterate();
-    await redis.del(...REDIS_KEYS_TO_CLEAR);
+    const cachedRiderIds = await redis.smembers(OFFER_CACHE_INDEX_KEY);
+    await redis.del(
+      ...REDIS_KEYS_TO_CLEAR,
+      OFFER_CACHE_INDEX_KEY,
+      ...cachedRiderIds.map(riderOffersKey)
+    );
     return { reset: true };
   } catch (error) {
     operationError = error;

@@ -53,6 +53,13 @@ afterAll(async () => {
   // Clean up Redis keys we created
   await redis.del('riders:geo');
   await redis.del('riders:lastseen');
+  const cachedRiders = await redis.smembers('riders:offers:index');
+  if (cachedRiders.length) {
+    await redis.del(
+      'riders:offers:index',
+      ...cachedRiders.map((riderId) => `riders:offers:${riderId}`)
+    );
+  }
   await testRedis.disconnect();
   await testDb.teardown();
 }, 15000);
@@ -303,6 +310,11 @@ describe('sweepOfflineRiders()', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('GET /api/riders/:id/offers', () => {
+  beforeEach(async () => {
+    await redis.del(`riders:offers:${rider1Id}`);
+    await redis.srem('riders:offers:index', rider1Id);
+  });
+
   test('returns {"offers":[]} when rider has no pending offers', async () => {
     const res = await request(app)
       .get(`/api/riders/${rider1Id}/offers`)
@@ -327,6 +339,22 @@ describe('GET /api/riders/:id/offers', () => {
     expect(found.offer_id).toBe(offerId);
     expect(found.order_id).toBe(orderId);
     expect(Object.keys(found).sort()).toEqual(['offer_id', 'order_id']);
+  });
+
+  test('normal offer poll is served from Redis without a Postgres query', async () => {
+    const orderId = await createTestOrder();
+    await insertPendingOffer(orderId, rider1Id, 30);
+    const db = require('../src/db/index');
+    const querySpy = jest.spyOn(db, 'query');
+    try {
+      const res = await request(app)
+        .get(`/api/riders/${rider1Id}/offers`)
+        .set('Authorization', `Bearer ${rider1Token}`);
+      expect(res.status).toBe(200);
+      expect(querySpy).not.toHaveBeenCalled();
+    } finally {
+      querySpy.mockRestore();
+    }
   });
 
   test('expired offers are excluded', async () => {
@@ -368,6 +396,11 @@ describe('GET /api/riders/:id/offers', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('POST /api/riders/:id/offers/:offerId/accept', () => {
+  beforeEach(async () => {
+    await redis.del(`riders:offers:${rider1Id}`, `riders:offers:${rider2Id}`);
+    await redis.srem('riders:offers:index', rider1Id, rider2Id);
+  });
+
   test('runs the accept logic and returns the assigned order', async () => {
     const orderId = await createTestOrder();
     await testDb.query(
@@ -383,6 +416,10 @@ describe('POST /api/riders/:id/offers/:offerId/accept', () => {
     expect(res.status).toBe(200);
     expect(res.body.id).toBe(orderId);
     expect(res.body.rider_id).toBe(rider1Id);
+    const offers = await request(app)
+      .get(`/api/riders/${rider1Id}/offers`)
+      .set('Authorization', `Bearer ${rider1Token}`);
+    expect(offers.body.offers).toEqual([]);
 
     const repeated = await request(app)
       .post(`/api/riders/${rider1Id}/offers/${offerId}/accept`)
@@ -422,6 +459,73 @@ describe('POST /api/riders/:id/offers/:offerId/accept', () => {
   });
 });
 
+describe('POST /api/riders/:id/offers/:offerId/decline', () => {
+  beforeEach(async () => {
+    await redis.del(`riders:offers:${rider1Id}`, `riders:offers:${rider2Id}`);
+    await redis.srem('riders:offers:index', rider1Id, rider2Id);
+  });
+
+  test('rejects the offer, removes it from Redis, and returns it to dispatch', async () => {
+    const orderId = await createTestOrder();
+    await testDb.query(
+      `UPDATE orders SET status = 'READY', pickup_lat = $1, pickup_lng = $2 WHERE id = $3`,
+      [BASE_LAT, BASE_LNG, orderId]
+    );
+    const offerId = await insertPendingOffer(orderId, rider1Id, 30);
+
+    const response = await request(app)
+      .post(`/api/riders/${rider1Id}/offers/${offerId}/decline`)
+      .set('Authorization', `Bearer ${rider1Token}`)
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      offer_id: offerId,
+      order_id: orderId,
+      status: 'REJECTED',
+    });
+    const offer = await testDb.query('SELECT status FROM offers WHERE id = $1', [offerId]);
+    expect(offer.rows[0].status).toBe('REJECTED');
+    const cached = await request(app)
+      .get(`/api/riders/${rider1Id}/offers`)
+      .set('Authorization', `Bearer ${rider1Token}`);
+    expect(cached.body.offers).toEqual([]);
+  });
+});
+
+describe('cancelling an order removes its offers from rider cache', () => {
+  test('expires pending offers and removes their cached offer entry', async () => {
+    const orderId = await createTestOrder();
+    await testDb.query(
+      `UPDATE orders SET status = 'ACCEPTED' WHERE id = $1`,
+      [orderId]
+    );
+    const offerId = await insertPendingOffer(orderId, rider1Id, 30);
+
+    const response = await request(app)
+      .post(`/api/orders/${orderId}/status`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ status: 'CANCELLED' });
+
+    expect(response.status).toBe(200);
+    let cachedOffers = null;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const cached = await request(app)
+        .get(`/api/riders/${rider1Id}/offers`)
+        .set('Authorization', `Bearer ${rider1Token}`);
+      cachedOffers = cached.body.offers;
+      if (cachedOffers.length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(cachedOffers).toEqual([]);
+    const offer = await testDb.query(
+      'SELECT status FROM offers WHERE id = $1',
+      [offerId]
+    );
+    expect(offer.rows[0].status).toBe('EXPIRED');
+  });
+});
+
 // ── DB helpers ────────────────────────────────────────────────────────────────
 
 async function createTestOrder() {
@@ -439,8 +543,14 @@ async function insertPendingOffer(orderId, riderId, expiresOffsetSeconds = 30) {
   const { rows } = await testDb.query(
     `INSERT INTO offers (order_id, rider_id, status, expires_at)
      VALUES ($1, $2, 'PENDING', now() + ($3 || ' seconds')::interval)
-     RETURNING id`,
+     RETURNING id, expires_at`,
     [orderId, riderId, expiresOffsetSeconds]
+  );
+  await require('../src/modules/riders/offerCache').cacheRiderOffer(
+    riderId,
+    rows[0].id,
+    orderId,
+    rows[0].expires_at
   );
   return rows[0].id;
 }

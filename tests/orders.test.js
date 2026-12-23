@@ -75,6 +75,8 @@ test('/docs serves Swagger UI and OpenAPI includes required contract endpoints',
     '/riders/{id}/location',
     '/riders/{id}/offers',
     '/riders/{id}/offers/{offerId}/accept',
+    '/riders/{id}/offers/{offerId}/decline',
+    '/admin/dispatch-debug',
   ]) {
     expect(spec.paths).toHaveProperty(requiredPath);
   }
