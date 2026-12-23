@@ -11,30 +11,28 @@
  */
 
 const { Worker } = require('bullmq');
-const Redis = require('ioredis');
-const env = require('../../config/env');
 const {
   tryCreateOffer,
   addToDispatchSet,
   removeFromDispatchSet,
 } = require('./service');
-const { enqueueDispatch } = require('../../queue/index');
+const {
+  enqueueDispatch,
+  createQueueConnection,
+  DISPATCH_QUEUE_NAME,
+  DISPATCH_QUEUE_PREFIX,
+} = require('../../queue/index');
 const db = require('../../db/index');
 
 const RETRY_DELAY_MS = parseInt(process.env.DISPATCH_RETRY_MS, 10) || 3_000;
 
-function makeWorkerConn() {
-  return new Redis(env.REDIS_URL, {
-    maxRetriesPerRequest: null,
-    enableReadyCheck:     false,
-    lazyConnect:          false,
-  });
-}
-
 let workerInstance = null;
+let workerReady = false;
 
 async function processJob(job) {
   const { name, data } = job;
+  const orderId = data?.orderId;
+  if (orderId) console.log(`Dispatch job received for order ${orderId}`);
 
   if (name === 'offer-order') {
     const { orderId, attemptRound = 0 } = data;
@@ -43,11 +41,12 @@ async function processJob(job) {
 
     if (result.offered) {
       // Offer created — expiry job already scheduled inside tryCreateOffer
-      console.log(`Dispatch: offered order ${orderId} to rider ${result.riderId}`);
+      console.log(`Offer created for order ${orderId}; rider ${result.riderId}`);
       // The order leaves dispatch:pending until its expiry job needs to retry.
       return;
     }
 
+    console.log(`Dispatch job for order ${orderId} did not create an offer: ${result.reason}`);
     switch (result.reason) {
       case 'NOT_READY':
       case 'NOT_FOUND':
@@ -57,7 +56,7 @@ async function processJob(job) {
 
       case 'NO_RIDER':
         // Nobody nearby — retry in a fresh round after a short cooldown.
-        console.log(`Dispatch: no rider found for ${orderId}, retrying in ${RETRY_DELAY_MS}ms`);
+        console.log(`No riders found for order ${orderId}; retrying in ${RETRY_DELAY_MS}ms`);
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
         await enqueueDispatch(orderId, attemptRound + 1);
         return;
@@ -108,32 +107,44 @@ async function processJob(job) {
 }
 
 function startWorker() {
-  const conn = makeWorkerConn();
+  const conn = createQueueConnection();
 
-  workerInstance = new Worker('dispatch', processJob, {
+  workerInstance = new Worker(DISPATCH_QUEUE_NAME, processJob, {
     connection:  conn,
+    prefix: DISPATCH_QUEUE_PREFIX,
     concurrency: 10,  // process up to 10 jobs concurrently
   });
 
-  workerInstance.on('completed', (job) => {
-    if (process.env.NODE_ENV !== 'test') {
-      // Suppress noisy logs in test
-    }
+  workerInstance.on('ready', () => {
+    workerReady = true;
+    console.log('Dispatch worker started');
   });
 
   workerInstance.on('failed', (job, err) => {
-    console.error(`Dispatch worker job failed [${job?.name}]:`, err.message);
+    console.error(
+      `Dispatch worker job failed [${job?.name}, ${job?.id}]:`,
+      err.message
+    );
   });
 
-  console.log('Dispatch worker started');
+  workerInstance.on('error', (err) => {
+    workerReady = false;
+    console.error('Dispatch worker connection error:', err.message);
+  });
+
   return workerInstance;
+}
+
+function isWorkerReady() {
+  return workerReady;
 }
 
 async function stopWorker() {
   if (workerInstance) {
     await workerInstance.close();
     workerInstance = null;
+    workerReady = false;
   }
 }
 
-module.exports = { startWorker, stopWorker };
+module.exports = { startWorker, stopWorker, isWorkerReady };

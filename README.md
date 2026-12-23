@@ -81,3 +81,23 @@ creation/readback, or orders left undelivered after the drain period.
   are within 45 degrees. A rider may accept the second compatible offer only
   while the capacity guard allows it. Far-apart pickups or opposite-direction
   drops are rejected as a batch.
+
+## Live dispatch diagnosis
+
+With an admin token, call `GET /api/admin/dispatch-debug`. It reports whether
+the worker is Redis-ready, BullMQ waiting/active/delayed/failed counts, fresh
+riders in Redis, `dispatch:pending` size, the Redis server version, and
+read-only `GEOSEARCH`/Lua capability probes. The endpoint returns no connection
+credentials. A pending set with no queue jobs points to enqueue/queue trouble;
+zero fresh riders points to location writes or the 60-second freshness window;
+an unsupported Redis capability points to the backing store.
+
+Render documents [new Key Value instances as Valkey 8 and legacy instances
+(created before February 12, 2025) as Redis 6](https://render.com/docs/key-value).
+[`GEOSEARCH` was added in Redis 6.2](https://redis.io/docs/latest/commands/geosearch/),
+and [BullMQ requires Redis 6.2 or newer](https://docs.bullmq.io/guide/redis-tm-compatibility).
+If the debug endpoint reports a version below 6.2 or
+`geosearch_supported: false`, replace a legacy Key Value instance with a new
+Valkey-backed instance. Queue and worker now share the same Redis connection
+options and explicit BullMQ queue name/prefix; `rediss://` enables TLS through
+ioredis.

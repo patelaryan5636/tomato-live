@@ -517,3 +517,24 @@ Sample errors:
 
 ### Human checked
 - Pending — share the actual non-secret order/payment statuses and first-step diagnostics from a controlled run if the failure persists.
+
+## 2026-12-23 — Live-only dispatch diagnostics
+
+### What AI did
+- Added an admin-only `GET /api/admin/dispatch-debug` endpoint with worker readiness, BullMQ waiting/active/delayed/failed counts, fresh Redis rider count, pending dispatch-set size, Redis server version, and read-only GEOSEARCH/Lua probes. Added its OpenAPI schema and README interpretation guide.
+- Changed worker startup logging to wait for BullMQ's ready event; added per-job receipt, no-rider, offer-created, job-failure, and Redis connection-error logs.
+- Centralized BullMQ connection settings so queue and worker share the same `REDIS_URL`, `maxRetriesPerRequest: null`, `enableReadyCheck: false`, queue name, and explicit prefix. Confirmed the READY callback writes the pending set and enqueues after the PostgreSQL transaction commits. ioredis handles `rediss://` TLS from the URL.
+- Reviewed simulator locations: riders are seeded near the restaurants, the default 5 km search radius covers the coordinate spread, longitude/latitude order and km units are correct, and locations refresh every 5 seconds against the 60-second online cutoff.
+
+### Root-cause assessment
+- User-reported 40/40 order/payment/accept/READY/location success plus 421 offer polls and zero offers places the failure after READY, in queue delivery/worker processing or Redis geospatial search.
+- Render's current docs say newly created Key Values run Valkey 8, while legacy instances created before February 12, 2025 run Redis 6. BullMQ 5 requires Redis 6.2+, and GEOSEARCH was introduced in Redis 6.2. A legacy Redis 6 instance below 6.2 is therefore a strong candidate, but the live instance version cannot be established from the supplied `<paste>` placeholder or repository configuration. The debug endpoint now reports the version and probes the exact required capabilities.
+- The READY callback runs only after PostgreSQL COMMIT. Queue and worker used the same URL and default BullMQ prefix before this change; they now share explicit settings to prevent drift.
+
+### Validation
+- `npm.cmd test -- --runInBand tests/adminDispatchDebug.test.js tests/simulator.test.js`: 4/4 passed.
+- Changed JavaScript syntax checks and OpenAPI YAML parsing passed.
+- The dispatch integration suite was attempted but could not complete: the configured Upstash test Redis returned its request-quota error (`max requests limit exceeded`). No additional requests were sent to that service.
+
+### Human checked
+- Pending — inspect `GET /api/admin/dispatch-debug` on Render and provide the actual worker/job error lines (without credentials) to confirm whether the legacy Redis version is the root cause.

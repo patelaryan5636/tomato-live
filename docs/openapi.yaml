@@ -450,6 +450,63 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /admin/dispatch-debug:
+    get:
+      tags: [admin]
+      summary: Inspect dispatch worker, queue, rider, and Redis state
+      operationId: getDispatchDebug
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Dispatch runtime metrics and required Redis capability checks
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - worker_ready
+                  - queue_counts
+                  - online_riders
+                  - dispatch_pending
+                  - redis
+                properties:
+                  worker_ready:
+                    type: boolean
+                  queue_counts:
+                    type: object
+                    required: [waiting, active, delayed, failed]
+                    properties:
+                      waiting:
+                        type: integer
+                      active:
+                        type: integer
+                      delayed:
+                        type: integer
+                      failed:
+                        type: integer
+                  online_riders:
+                    type: integer
+                    description: Riders with a Redis last-seen timestamp within 60 seconds
+                  dispatch_pending:
+                    type: integer
+                    description: Member count of the dispatch:pending Redis set
+                  redis:
+                    type: object
+                    required: [version, geosearch_supported, lua_supported]
+                    properties:
+                      version:
+                        type: string
+                        nullable: true
+                      geosearch_supported:
+                        type: boolean
+                      lua_supported:
+                        type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /eval/actors:
     post:
       tags: [eval]

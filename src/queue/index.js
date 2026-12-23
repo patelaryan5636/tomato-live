@@ -9,15 +9,22 @@
  */
 
 const env = require('../config/env');
+const DISPATCH_QUEUE_NAME = 'dispatch';
+const DISPATCH_QUEUE_PREFIX = 'bull';
 const DISPATCH_ROUNDS_KEY = 'dispatch:rounds';
 
 // ── Test stubs ────────────────────────────────────────────────────────────────
 if (process.env.NODE_ENV === 'test') {
   module.exports = {
-    dispatchQueue:   null,
+    dispatchQueue: {
+      getJobCounts: async (...types) => Object.fromEntries(types.map((type) => [type, 0])),
+    },
     queueConn:       null,
+    createQueueConnection: () => null,
     enqueueDispatch: async () => {},
     scheduleExpiry:  async () => {},
+    DISPATCH_QUEUE_NAME,
+    DISPATCH_QUEUE_PREFIX,
     DISPATCH_ROUNDS_KEY,
   };
 } else {
@@ -25,7 +32,7 @@ if (process.env.NODE_ENV === 'test') {
   const { Queue } = require('bullmq');
   const Redis = require('ioredis');
 
-  function makeConn() {
+  function createQueueConnection() {
     return new Redis(env.REDIS_URL, {
       maxRetriesPerRequest: null,
       enableReadyCheck:     false,
@@ -33,10 +40,14 @@ if (process.env.NODE_ENV === 'test') {
     });
   }
 
-  const queueConn = makeConn();
+  const queueConn = createQueueConnection();
+  queueConn.on('error', (err) => {
+    console.error('Dispatch queue Redis connection error:', err.message);
+  });
 
-  const dispatchQueue = new Queue('dispatch', {
+  const dispatchQueue = new Queue(DISPATCH_QUEUE_NAME, {
     connection: queueConn,
+    prefix: DISPATCH_QUEUE_PREFIX,
     defaultJobOptions: {
       removeOnComplete: 100,
       removeOnFail:     200,
@@ -68,8 +79,11 @@ if (process.env.NODE_ENV === 'test') {
   module.exports = {
     dispatchQueue,
     queueConn,
+    createQueueConnection,
     enqueueDispatch,
     scheduleExpiry,
+    DISPATCH_QUEUE_NAME,
+    DISPATCH_QUEUE_PREFIX,
     DISPATCH_ROUNDS_KEY,
   };
 }
