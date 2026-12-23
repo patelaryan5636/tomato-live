@@ -21,6 +21,16 @@ function createError(status, code, message, details = []) {
 
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
+  if (err instanceof SyntaxError || err.type === 'entity.parse.failed') {
+    return res.status(400).json({
+      error: {
+        code: 'MALFORMED_JSON',
+        message: 'Malformed JSON request body',
+        details: [],
+      },
+    });
+  }
+
   // Zod validation errors come as ZodError
   if (err.name === 'ZodError') {
     return res.status(400).json({

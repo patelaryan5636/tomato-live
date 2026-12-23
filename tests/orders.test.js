@@ -60,6 +60,26 @@ beforeAll(async () => {
 
 afterAll(async () => { await testDb.teardown(); }, 15000);
 
+test('/docs serves Swagger UI and OpenAPI includes required contract endpoints', async () => {
+  const docs = await request(app).get('/docs/');
+  expect(docs.status).toBe(200);
+
+  const YAML = require('yamljs');
+  const path = require('path');
+  const spec = YAML.load(path.join(__dirname, '../docs/openapi.yaml'));
+  for (const requiredPath of [
+    '/orders',
+    '/orders/{id}',
+    '/orders/{id}/status',
+    '/orders/{id}/track',
+    '/riders/{id}/location',
+    '/riders/{id}/offers',
+    '/riders/{id}/offers/{offerId}/accept',
+  ]) {
+    expect(spec.paths).toHaveProperty(requiredPath);
+  }
+});
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async function placeOrder(token, key, overrides = {}) {
@@ -141,6 +161,55 @@ describe('POST /api/orders', () => {
       .set('Idempotency-Key', 'key-camel-1')
       .send({ restaurantId, items: [ITEM], drop: { lat: DROP_LAT, lng: DROP_LNG } });
     expect(res.status).toBe(201);
+  });
+
+  test('accepts qty/unit_price aliases, latitude/longitude drop, and ignores extras', async () => {
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .set('Idempotency-Key', 'key-aliases-1')
+      .send({
+        restaurantId,
+        items: [{ name: 'Burger', unit_price: 125, qty: 2, bonus: 'ignored' }],
+        drop: { latitude: DROP_LAT, longitude: DROP_LNG, accuracy: 10 },
+        unknown: 'ignored',
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.total).toBe(250);
+    expect(res.body.drop_lat).toBe(DROP_LAT);
+    expect(res.body.drop_lng).toBe(DROP_LNG);
+  });
+
+  test('accepts top-level drop_lat/drop_lng aliases', async () => {
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .set('Idempotency-Key', 'key-drop-alias-1')
+      .send({
+        restaurant_id: restaurantId,
+        items: [{ price: 100, quantity: 3 }],
+        drop_lat: DROP_LAT,
+        drop_lng: DROP_LNG,
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.total).toBe(300);
+  });
+
+  test('malformed JSON returns 400 standard error envelope', async () => {
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .set('Idempotency-Key', 'key-malformed')
+      .set('Content-Type', 'application/json')
+      .send('{"restaurant_id":');
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      error: {
+        code: 'MALFORMED_JSON',
+        message: 'Malformed JSON request body',
+        details: [],
+      },
+    });
   });
 
   test('falls back to customer saved location when drop is omitted', async () => {
@@ -328,6 +397,15 @@ async function freshOrder() {
 }
 
 describe('State machine — legal transitions', () => {
+  test('accepts lowercase status values', async () => {
+    const id = await freshOrder();
+    await markPaid(id);
+    await setStatus(restaurantToken, id, 'accepted');
+    const res = await setStatus(restaurantToken, id, 'ready');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('READY');
+  });
+
   test('PLACED → CANCELLED by customer', async () => {
     const id = await freshOrder();
     const res = await setStatus(customerToken, id, 'CANCELLED');

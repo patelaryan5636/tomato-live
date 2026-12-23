@@ -7,6 +7,8 @@
 function getApp() {
   const express = require('express');
   const path = require('path');
+  const swaggerUi = require('swagger-ui-express');
+  const YAML = require('yamljs');
   const { errorHandler } = require('../../src/middleware/errorHandler');
   const notFound = require('../../src/middleware/notFound');
 
@@ -17,6 +19,8 @@ function getApp() {
   app.use(express.static(path.join(__dirname, '../../public')));
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  const swaggerDoc = YAML.load(path.join(__dirname, '../../docs/openapi.yaml'));
+  app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDoc));
 
   app.use('/api/auth',     require('../../src/modules/auth/routes'));
   app.use('/api/orders',   require('../../src/modules/orders/routes'));

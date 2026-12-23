@@ -205,3 +205,14 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 - **Successful full-scale run:** User confirmed the configured remote Redis is dedicated to testing. Using a fresh isolated test database schema, ran 100 riders and 300 orders over 2 minutes, then allowed a 180-second drain. Created/fetched 300; assigned/delivered 300; 0 undelivered; 0 double assignments; 0 capacity violations; 30 intentionally ignored offers; no API errors; average assignment 18.77 s and p95 54.97 s.
 - **Database verification:** Found 300 `DELIVERED` orders and 30 `EXPIRED` offers, confirming intentionally ignored offers expired and were re-dispatched.
 - **Validation:** Full suite passed 170/170 tests across 9 suites in 157.958 s. Both dispatch race tests then passed in three total repetitions: 50-accept runs logged 3.722 s, 3.779 s, and 3.642 s; all three 20-order/capacity-2 runs passed. Simulator/eval and dispatch targeted suites passed earlier; simulator help and JavaScript syntax checks passed. The simulator exits unsuccessfully on API errors, incomplete creation/readback/delivery, double assignments, or capacity violations.
+
+### Contract hardening
+- **Status:** ✅ Done (2026-12-23)
+- **Done:**
+  - Normalized order creation aliases: `restaurant_id`/`restaurantId`, item `price`/`unit_price` and `quantity`/`qty`, and drop `{lat,lng}`/`{latitude,longitude}`/top-level `drop_lat`/`drop_lng`.
+  - Canonicalized idempotency request bodies before hashing so unknown fields are ignored and supported aliases follow the same create-order contract.
+  - Added lowercase status normalization and `latitude`/`longitude` rider-location aliases.
+  - Added malformed-JSON detection in the central error middleware, returning `400` with the standard error envelope instead of `500`.
+  - Expanded OpenAPI order and location request schemas and accept response/error documentation.
+- **Tests:** Added order alias/total/malformed-JSON tests and rider alias/expired-offer/other-rider accept tests.
+- **Validation:** Final full suite passed 178/178 tests across 9 suites in 270.391 s. Targeted order suite passed 49/49 and rider suite passed 28/28.

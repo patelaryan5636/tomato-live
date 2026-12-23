@@ -427,3 +427,30 @@ Sample errors:
 - Successful rerun: 100 riders, 300 orders over two minutes, with a 180-second drain. Created/fetched 300; assigned/delivered 300; 0 undelivered, double assignments, or capacity violations; 30 ignored offers; no API errors; average assignment 18.77 s, p95 54.97 s.
 - Queried the isolated database after the run: 300 orders were `DELIVERED` and 30 offers were `EXPIRED`, confirming the ignored offers timed out and were re-dispatched.
 - Full validation after the queue fix: `npm.cmd run test:run` passed 170/170 tests across 9 suites in 157.958 s. Both dispatch race tests passed in three repetitions; 50-accept runs logged 3.722 s, 3.779 s, and 3.642 s, and each 20-order/capacity-2 run passed.
+
+## 2026-12-23 — Contract hardening
+
+### What AI did
+- Updated `src/modules/orders/schema.js` to canonicalize supported order aliases and item/drop variants before validation and idempotency hashing.
+- Updated `src/modules/riders/schema.js` to accept `latitude`/`longitude` location aliases.
+- Updated `src/modules/orders/schema.js` to accept case-insensitive status values.
+- Updated `src/middleware/errorHandler.js` to detect malformed JSON syntax and return `400 MALFORMED_JSON` with the standard error envelope.
+- Added contract tests for order aliases, drop aliases, item quantity/price aliases, unknown-field handling, lowercase status, malformed JSON, rider-location aliases, expired offers, and cross-rider offer acceptance.
+- Updated `docs/openapi.yaml` request schemas and accept response documentation.
+
+### What broke
+- No implementation break was found during the targeted or full-suite runs.
+
+### How it was fixed
+- Added Zod preprocessing to normalize aliases before service code receives the request body.
+- Canonicalized the order body into one shape for validation, idempotency hashing, and persisted items.
+- Added explicit `SyntaxError`/`entity.parse.failed` handling ahead of the generic 500 fallback in the central error middleware.
+
+### Validation
+- `npm.cmd test -- --runInBand tests/orders.test.js tests/riders.test.js`: 76/76 passed.
+- `npm.cmd test -- --runInBand tests/riders.test.js`: 28/28 passed.
+- `npm.cmd run test:run`: 178/178 passed across 9 suites in 270.391 s.
+- `git diff --check`: passed.
+
+### Human checked
+- Pending — Aryan should review the final alias normalization, idempotency behavior, and documentation diff.

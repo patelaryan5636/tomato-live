@@ -183,6 +183,14 @@ describe('POST /api/riders/:id/location', () => {
 
     expect(res.status).toBe(204);
   });
+
+  test('accepts latitude/longitude aliases', async () => {
+    const res = await request(app)
+      .post(`/api/riders/${rider1Id}/location`)
+      .set('Authorization', `Bearer ${rider1Token}`)
+      .send({ latitude: BASE_LAT, longitude: BASE_LNG, speed: 20 });
+    expect(res.status).toBe(204);
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -375,6 +383,42 @@ describe('POST /api/riders/:id/offers/:offerId/accept', () => {
     expect(res.status).toBe(200);
     expect(res.body.id).toBe(orderId);
     expect(res.body.rider_id).toBe(rider1Id);
+
+    const repeated = await request(app)
+      .post(`/api/riders/${rider1Id}/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${rider1Token}`);
+    expect(repeated.status).toBe(200);
+    expect(repeated.body.id).toBe(orderId);
+  });
+
+  test('expired offers return 409', async () => {
+    const orderId = await createTestOrder();
+    await testDb.query(
+      `UPDATE orders SET status = 'READY' WHERE id = $1`, [orderId]
+    );
+    const offerId = await insertPendingOffer(orderId, rider1Id, -60);
+
+    const res = await request(app)
+      .post(`/api/riders/${rider1Id}/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${rider1Token}`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('OFFER_EXPIRED');
+  });
+
+  test('another rider receives 403', async () => {
+    const orderId = await createTestOrder();
+    await testDb.query(
+      `UPDATE orders SET status = 'READY' WHERE id = $1`, [orderId]
+    );
+    const offerId = await insertPendingOffer(orderId, rider1Id, 30);
+
+    const res = await request(app)
+      .post(`/api/riders/${rider2Id}/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${rider2Token}`);
+
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FORBIDDEN');
   });
 });
 
