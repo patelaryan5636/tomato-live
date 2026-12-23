@@ -50,13 +50,16 @@ the environment.
 At completion, the script prints created, assigned, and delivered order
 counts, API-observed double assignments and rider capacity violations,
 average and p95 READY-to-assignment time, and errors grouped by HTTP status.
+It also prints successes and failures for each workflow step (including payment
+webhooks, restaurant accept/ready, offer polling/acceptance, pickup, and
+delivery), plus the first failing response body with known secrets redacted.
 Verification reads each order through `GET /api/orders/:id`; rider active
 orders are derived from those API responses and order statuses. The simulator
 does not query the database. A double assignment is reported if successful
 accept responses for one order identify conflicting riders or disagree with
-the final order's `rider_id`. The process exits unsuccessfully if it observes assignment or capacity
-violations, any API errors, if it cannot create or fetch every requested order,
-or if any created order is not delivered before the drain period ends.
+the final order's `rider_id`. The process exits unsuccessfully on assignment
+or capacity violations, API errors, workflow-step failures, incomplete order
+creation/readback, or orders left undelivered after the drain period.
 
 ## Bonus feature live checks
 

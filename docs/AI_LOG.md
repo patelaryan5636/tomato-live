@@ -496,3 +496,24 @@ Sample errors:
 
 ### Human checked
 - Pending — Aryan should review the revised thresholds and judge instructions.
+
+## Live simulator dispatch investigation
+
+### What AI did
+- Added per-step success/failure counts to `scripts/simulate.js` for order creation, rider locations, payment webhooks, restaurant accept/ready, offer polling/acceptance, pickup, and delivery.
+- Made valid HTTP status insufficient by itself for workflow success: expected response fields are checked, any failed step sets a nonzero exit code, and the first failing response body is printed with known credentials redacted.
+- Added a mock-server regression for a webhook returning HTTP 200 with `received: false`, including verification that a known webhook secret is not printed. Updated simulator instructions in README and the progress log.
+- Checked the live health endpoint (200) and unauthenticated bonus-status endpoint (401). Inspected `render.yaml`, production startup, dispatch worker startup, simulator coordinates/timing, and configured search radius without printing environment secrets.
+
+### Findings and limits
+- `render.yaml` declares the Render Key Value connection string and `noeviction`; actual deployed values and policy are not accessible from the repository. The local webhook secret matches the documented default, but the live secret cannot be compared without dashboard access.
+- The production `server.js` startup invokes `startWorker()`, but also rebuilds the global dispatch set before listening. The local environment targets remote DB/Redis services, and no isolated local DB or Redis is available, so running production startup or a simulator against the shared live services would risk altering active dispatch state and was not done.
+- The supplied sample order status and payment status were placeholders. Therefore the exact live failure point/root cause is not yet confirmed. The new simulator output is intended to identify it on a safe controlled rerun.
+
+### Validation
+- `npm.cmd test -- --runInBand tests/simulator.test.js`: 2/2 passed.
+- `npm.cmd run test:run`: 189/189 passed across 9 suites, including dispatch race coverage.
+- `node --check` passed for the simulator and simulator test; `git diff --check` passed.
+
+### Human checked
+- Pending — share the actual non-secret order/payment statuses and first-step diagnostics from a controlled run if the failure persists.

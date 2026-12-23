@@ -18,6 +18,8 @@ const DEFAULTS = {
   drainSeconds: 60,
 };
 
+let printRunDiagnostics = null;
+
 function parseArgs(args) {
   const options = { ...DEFAULTS };
   const flags = {
@@ -129,6 +131,26 @@ async function main() {
   const customersCount = Math.min(options.riders, options.orders, 200);
   const errorCounts = new Map();
   const errorSamples = [];
+  const firstFailure = { recorded: false, status: null, body: null };
+  const sensitiveValues = [
+    webhookSecret,
+    process.env.JWT_SECRET,
+    process.env.DATABASE_URL,
+    process.env.REDIS_URL,
+    process.env.LLM_API_KEY,
+    process.env.ADMIN_PASSWORD,
+  ].filter((value) => typeof value === 'string' && value.length > 0);
+  const steps = {
+    ordersCreated: { label: 'orders created', succeeded: 0, failed: 0 },
+    riderLocations: { label: 'rider locations', succeeded: 0, failed: 0 },
+    paymentWebhook: { label: 'payment webhook', succeeded: 0, failed: 0 },
+    restaurantAccept: { label: 'restaurant accept', succeeded: 0, failed: 0 },
+    ready: { label: 'ready', succeeded: 0, failed: 0 },
+    offersPolled: { label: 'offers polled', succeeded: 0, failed: 0 },
+    offersAccepted: { label: 'offers accepted', succeeded: 0, failed: 0 },
+    pickup: { label: 'pickup', succeeded: 0, failed: 0 },
+    deliver: { label: 'deliver', succeeded: 0, failed: 0 },
+  };
   const acceptedRidersByOrder = new Map();
   const activeOrdersByRider = new Map();
   const peakActiveByRider = new Map();
@@ -141,50 +163,120 @@ async function main() {
   let createdCount = 0;
   let deliberateIgnores = 0;
 
-  function recordError(key, message) {
+  function redactResponseBody(value) {
+    if (Array.isArray(value)) return value.map(redactResponseBody);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, child]) => [
+        key,
+        /token|secret|password|authorization|signature|api.?key/i.test(key)
+          ? '[REDACTED]'
+          : redactResponseBody(child),
+      ]));
+    }
+    if (typeof value === 'string') {
+      return sensitiveValues.reduce(
+        (text, secret) => text.split(secret).join('[REDACTED]'),
+        value.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+      );
+    }
+    return value;
+  }
+
+  function recordError(key, message, details = {}) {
     errorCounts.set(key, (errorCounts.get(key) || 0) + 1);
     if (errorSamples.length < 3) errorSamples.push(`${key}: ${message}`);
+    if (!firstFailure.recorded) {
+      firstFailure.recorded = true;
+      firstFailure.status = details.status ?? null;
+      firstFailure.body = details.body === undefined
+        ? null
+        : redactResponseBody(details.body);
+    }
   }
+
+  function recordStep(name, succeeded, response, failureMessage) {
+    const step = steps[name];
+    step[succeeded ? 'succeeded' : 'failed'] += 1;
+    if (!succeeded && response?.ok && failureMessage) {
+      recordError(`step:${name}`, failureMessage, {
+        status: response.status,
+        body: response.body,
+      });
+    }
+  }
+
+  function printDiagnostics() {
+    console.log('\nStep results');
+    for (const step of Object.values(steps)) {
+      console.log(`${step.label}: ${step.succeeded} succeeded, ${step.failed} failed`);
+    }
+    if (firstFailure.recorded) {
+      const status = firstFailure.status === null ? 'unavailable' : `HTTP ${firstFailure.status}`;
+      const body = firstFailure.body === null
+        ? '[no response body]'
+        : JSON.stringify(firstFailure.body);
+      console.log(`First failing response body (${status}): ${body}`);
+    }
+  }
+
+  printRunDiagnostics = printDiagnostics;
 
   function urlFor(path) {
     return new URL(path.replace(/^\/+/, ''), `${options.baseUrl}/`);
   }
 
-  async function request(path, { method = 'GET', token, body, headers = {} } = {}) {
+  async function request(path, {
+    method = 'GET', token, body, rawBody, headers = {},
+  } = {}) {
     const requestHeaders = { ...headers };
     if (token) requestHeaders.Authorization = `Bearer ${token}`;
-    if (body !== undefined) requestHeaders['Content-Type'] = 'application/json';
+    if (body !== undefined || rawBody !== undefined) {
+      requestHeaders['Content-Type'] = 'application/json';
+    }
 
     let response;
     try {
       response = await fetch(urlFor(path), {
         method,
         headers: requestHeaders,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: rawBody === undefined
+          ? (body === undefined ? undefined : JSON.stringify(body))
+          : rawBody,
         signal: AbortSignal.timeout(options.requestTimeoutMs),
       });
     } catch (error) {
-      recordError('network', error.message);
-      return { ok: false, status: null, body: null };
+      recordError('network', error.message, {
+        body: { network_error: error.name || 'Request failed' },
+      });
+      return { ok: false, status: null, body: null, error };
     }
 
     let text;
     try {
       text = await response.text();
     } catch (error) {
-      recordError('network', error.message);
-      return { ok: false, status: response.status, body: null };
+      recordError('network', error.message, {
+        status: response.status,
+        body: { network_error: error.name || 'Response read failed' },
+      });
+      return { ok: false, status: response.status, body: null, error };
     }
     let parsed = null;
     if (text) {
       try {
         parsed = JSON.parse(text);
       } catch {
-        recordError('invalid-json', `HTTP ${response.status} returned a non-JSON body`);
+        recordError('invalid-json', `HTTP ${response.status} returned a non-JSON body`, {
+          status: response.status,
+          body: text.slice(0, 2000),
+        });
       }
     }
     if (!response.ok) {
-      recordError(String(response.status), parsed?.error?.message || response.statusText);
+      recordError(String(response.status), parsed?.error?.message || response.statusText, {
+        status: response.status,
+        body: parsed === null ? text.slice(0, 2000) : parsed,
+      });
     }
     return { ok: response.ok, status: response.status, body: parsed };
   }
@@ -202,11 +294,13 @@ async function main() {
   async function putLocation(rider) {
     const lat = baseLat + (Math.random() - 0.5) * 0.01;
     const lng = baseLng + (Math.random() - 0.5) * 0.01;
-    await request(`api/riders/${rider.id}/location`, {
+    const result = await request(`api/riders/${rider.id}/location`, {
       method: 'POST',
       token: rider.token,
       body: { lat, lng },
     });
+    recordStep('riderLocations', result.ok, result, 'Location request returned an invalid success response');
+    return result;
   }
 
   async function createOrder(index, actors) {
@@ -233,7 +327,9 @@ async function main() {
         },
       },
     });
-    if (!created.ok || !created.body?.id) return;
+    const orderCreated = created.ok && Boolean(created.body?.id);
+    recordStep('ordersCreated', orderCreated, created, 'Order response did not contain an id');
+    if (!orderCreated) return;
 
     createdCount++;
     record.id = created.body.id;
@@ -251,55 +347,42 @@ async function main() {
       .createHmac('sha256', webhookSecret)
       .update(`${timestamp}.${webhookBody}`)
       .digest('hex');
-    let paid;
-    try {
-      const response = await fetch(urlFor('api/payments/webhook'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Signature': `t=${timestamp},v1=${signature}`,
-        },
-        body: webhookBody,
-        signal: AbortSignal.timeout(options.requestTimeoutMs),
-      });
-      let text;
-      try {
-        text = await response.text();
-      } catch (error) {
-        recordError('network', error.message);
-        paid = { ok: false };
-        return;
-      }
-      let parsed = null;
-      if (text) {
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          recordError('invalid-json', `HTTP ${response.status} returned a non-JSON webhook response`);
-        }
-      }
-      if (!response.ok) {
-        recordError(String(response.status), parsed?.error?.message || response.statusText);
-      }
-      paid = { ok: response.ok };
-    } catch (error) {
-      recordError('network', error.message);
-      paid = { ok: false };
-    }
-    if (!paid.ok) return;
+    const paid = await request('api/payments/webhook', {
+      method: 'POST',
+      headers: { 'X-Signature': `t=${timestamp},v1=${signature}` },
+      rawBody: webhookBody,
+    });
+    const paymentSucceeded = paid.ok && paid.body?.received === true;
+    recordStep(
+      'paymentWebhook',
+      paymentSucceeded,
+      paid,
+      'Webhook returned success without received=true'
+    );
+    if (!paymentSucceeded) return;
 
     const accepted = await request(`api/orders/${record.id}/status`, {
       method: 'POST',
       token: restaurant.token,
       body: { status: 'ACCEPTED' },
     });
-    if (!accepted.ok) return;
+    const restaurantAccepted = accepted.ok && accepted.body?.status === 'ACCEPTED';
+    recordStep(
+      'restaurantAccept',
+      restaurantAccepted,
+      accepted,
+      'Status response was not ACCEPTED'
+    );
+    if (!restaurantAccepted) return;
+
     const ready = await request(`api/orders/${record.id}/status`, {
       method: 'POST',
       token: restaurant.token,
       body: { status: 'READY' },
     });
-    if (ready.ok) record.readyAt = Date.now();
+    const orderReady = ready.ok && ready.body?.status === 'READY';
+    recordStep('ready', orderReady, ready, 'Status response was not READY');
+    if (orderReady) record.readyAt = Date.now();
   }
 
   async function riderPollLoop(rider) {
@@ -309,7 +392,9 @@ async function main() {
 
     while (!stopping) {
       const response = await request(`api/riders/${rider.id}/offers`, { token: rider.token });
-      if (response.ok && Array.isArray(response.body?.offers)) {
+      const offersPolled = response.ok && Array.isArray(response.body?.offers);
+      recordStep('offersPolled', offersPolled, response, 'Offer response did not contain an offers array');
+      if (offersPolled) {
         for (const offer of response.body.offers) {
           if (stopping) break;
           const orderIndex = orderIndexById.get(offer.order_id);
@@ -330,7 +415,16 @@ async function main() {
             `api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
             { method: 'POST', token: rider.token, body: {} }
           );
-          if (!accepted.ok || !accepted.body?.id) continue;
+          const offerAccepted = accepted.ok &&
+            accepted.body?.id === offer.order_id &&
+            accepted.body?.rider_id === rider.id;
+          recordStep(
+            'offersAccepted',
+            offerAccepted,
+            accepted,
+            'Accept response did not identify this order and rider'
+          );
+          if (!offerAccepted) continue;
 
           const assignedRiderId = accepted.body.rider_id;
           if (assignedRiderId) {
@@ -361,13 +455,17 @@ async function main() {
             token: rider.token,
             body: { status: 'PICKED_UP' },
           });
-          if (!pickup.ok) continue;
+          const orderPickedUp = pickup.ok && pickup.body?.status === 'PICKED_UP';
+          recordStep('pickup', orderPickedUp, pickup, 'Status response was not PICKED_UP');
+          if (!orderPickedUp) continue;
           const delivered = await request(`api/orders/${offer.order_id}/status`, {
             method: 'POST',
             token: rider.token,
             body: { status: 'DELIVERED' },
           });
-          if (delivered.ok) {
+          const orderDelivered = delivered.ok && delivered.body?.status === 'DELIVERED';
+          recordStep('deliver', orderDelivered, delivered, 'Status response was not DELIVERED');
+          if (orderDelivered) {
             if (record) record.deliveryDone = true;
             activeOrdersByRider.get(assignedRiderId)?.delete(offer.order_id);
           }
@@ -409,6 +507,10 @@ async function main() {
     !Array.isArray(actors?.restaurants) || !actors.restaurants.length ||
     !Array.isArray(actors?.customers) || !actors.customers.length
   ) {
+    recordError('actor-response', 'Actor setup response did not contain the requested actors', {
+      status: actorResponse.status,
+      body: actorResponse.body,
+    });
     throw new Error('Actor setup response did not contain the requested actors');
   }
 
@@ -519,6 +621,9 @@ async function main() {
     console.log('Sample errors:');
     for (const sample of errorSamples) console.log(`  ${sample}`);
   }
+  printDiagnostics();
+  const failedSteps = Object.values(steps)
+    .reduce((sum, step) => sum + step.failed, 0);
 
   if (
     doubleAssignments > 0 ||
@@ -527,6 +632,7 @@ async function main() {
     finalOrders.length !== createdCount ||
     deliveredCount !== createdCount ||
     incompleteOrders > 0 ||
+    failedSteps > 0 ||
     errorCounts.size > 0
   ) {
     process.exitCode = 1;
@@ -535,6 +641,7 @@ async function main() {
 
 try {
   main().catch((error) => {
+    if (printRunDiagnostics) printRunDiagnostics();
     console.error(`Simulation failed: ${error.message}`);
     process.exitCode = 1;
   });

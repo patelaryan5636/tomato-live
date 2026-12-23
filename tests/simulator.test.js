@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 let server;
 let baseUrl;
 let orderStatus = 'PLACED';
+let webhookResponse = { received: true };
 const orderId = '00000000-0000-0000-0000-000000000101';
 
 function respond(res, status, body) {
@@ -41,7 +42,7 @@ beforeAll(async () => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/payments/webhook') {
-      respond(res, 200, { received: true });
+      respond(res, 200, webhookResponse);
       return;
     }
 
@@ -72,10 +73,9 @@ afterAll(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
 });
 
-test('exits unsuccessfully when requested orders remain undelivered', async () => {
-  orderStatus = 'PLACED';
+async function runSingleOrderSimulation() {
   const scriptPath = path.join(__dirname, '../scripts/simulate.js');
-  const result = await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [
       scriptPath,
       '--base-url', baseUrl,
@@ -87,7 +87,10 @@ test('exits unsuccessfully when requested orders remain undelivered', async () =
       '--drain-seconds', '1',
       '--request-timeout-ms', '1000',
       '--ignore-rate', '0',
-    ], { cwd: path.join(__dirname, '..') });
+    ], {
+      cwd: path.join(__dirname, '..'),
+      env: { ...process.env, WEBHOOK_SECRET: 'test-webhook-secret' },
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -95,9 +98,29 @@ test('exits unsuccessfully when requested orders remain undelivered', async () =
     child.once('error', reject);
     child.once('close', (code) => resolve({ code, stdout, stderr }));
   });
+}
 
+test('exits unsuccessfully when requested orders remain undelivered', async () => {
+  orderStatus = 'PLACED';
+  webhookResponse = { received: true };
+  const result = await runSingleOrderSimulation();
   expect(result.code).toBe(1);
   expect(result.stdout).toContain('Orders created: 1');
   expect(result.stdout).toContain('Delivered: 0');
   expect(result.stdout).toContain('Not delivered: 1');
+  expect(result.stdout).toContain('payment webhook: 1 succeeded, 0 failed');
+  expect(result.stdout).toMatch(/offers polled: \d+ succeeded, 0 failed/);
+});
+
+test('fails a silent 2xx webhook response and prints its first response body', async () => {
+  orderStatus = 'PLACED';
+  webhookResponse = { received: false, note: 'test-webhook-secret' };
+  const result = await runSingleOrderSimulation();
+
+  expect(result.code).toBe(1);
+  expect(result.stdout).toContain('payment webhook: 0 succeeded, 1 failed');
+  expect(result.stdout).toContain('restaurant accept: 0 succeeded, 0 failed');
+  expect(result.stdout).toContain(
+    'First failing response body (HTTP 200): {"received":false,"note":"[REDACTED]"}'
+  );
 });
