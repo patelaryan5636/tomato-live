@@ -2,6 +2,7 @@
 
 const MAX_TOOL_ROUNDS = 4;
 const MODEL_TIMEOUT_MS = 12000;
+const TOTAL_TIMEOUT_MS = 18000;
 const MAX_MODEL_RETRIES = 1;
 const MODEL_RETRY_DELAY_MS = 200;
 const ORDER_REFERENCE = 'current-order';
@@ -123,10 +124,12 @@ async function callModelAttempt(messages, apiKey, baseUrl, model, timeoutMs) {
   }
 }
 
-async function callModel(messages, apiKey, baseUrl, model, timeoutMs = MODEL_TIMEOUT_MS) {
+async function callModel(messages, apiKey, baseUrl, model, deadline) {
   for (let attempt = 0; attempt <= MAX_MODEL_RETRIES; attempt += 1) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) throw modelTimeoutError();
     try {
-      return await callModelAttempt(messages, apiKey, baseUrl, model, timeoutMs);
+      return await callModelAttempt(messages, apiKey, baseUrl, model, Math.min(MODEL_TIMEOUT_MS, remainingMs));
     } catch (err) {
       if (attempt === MAX_MODEL_RETRIES || !err.retryable) throw err;
       await new Promise((resolve) => setTimeout(resolve, MODEL_RETRY_DELAY_MS));
@@ -175,8 +178,10 @@ async function generateAnswer(question, context, toolHandlers) {
     { role: 'system', content: `Trusted database facts: ${JSON.stringify(trustedFacts)}` },
     { role: 'user', content: question },
   ];
+  // One time budget shared by every round and retry.
+  const deadline = Date.now() + TOTAL_TIMEOUT_MS;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const message = await callModel(messages, apiKey, baseUrl, model);
+    const message = await callModel(messages, apiKey, baseUrl, model, deadline);
     const calls = message.tool_calls;
     if (Array.isArray(calls) && calls.length > 0) {
       messages.push({

@@ -136,7 +136,8 @@
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (controller) controller.abort();
-      controller = new AbortController();
+      const requestController = new AbortController();
+      controller = requestController;
       orderState = null;
       eventList.replaceChildren();
       stateLine.textContent = 'Connecting…';
@@ -145,15 +146,20 @@
       try {
         const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/track`, {
           headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
-          signal: controller.signal,
+          signal: requestController.signal,
         });
         if (!response.ok) {
           const error = await response.json();
           throw new Error(error.error && error.error.message || `Request failed (${response.status})`);
         }
         await readSse(response);
+        if (controller === requestController && !requestController.signal.aborted) {
+          stateLine.textContent = 'Disconnected · tracking stream ended';
+        }
       } catch (error) {
-        if (error.name !== 'AbortError') stateLine.textContent = `Disconnected · ${error.message}`;
+        if (controller === requestController && error.name !== 'AbortError') {
+          stateLine.textContent = `Disconnected · ${error.message}`;
+        }
       }
     });
 
