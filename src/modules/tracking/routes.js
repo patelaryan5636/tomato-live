@@ -3,6 +3,7 @@
 const express = require('express');
 const { authenticate } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
+const validateUuidParam = require('../../middleware/validateUuidParam');
 const { getOrder } = require('../orders/service');
 const { getRiderPosition } = require('../riders/location');
 const {
@@ -16,6 +17,7 @@ const { getSurgeState } = require('../dispatch/bonus');
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const router = express.Router();
 
+router.param('id', validateUuidParam);
 router.use(authenticate);
 
 function mayTrackOrder(user, order) {

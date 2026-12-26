@@ -182,6 +182,16 @@ describe('POST /api/riders/:id/location', () => {
     expect(res.status).toBe(401);
   });
 
+  test('400 on malformed rider UUID route parameter', async () => {
+    const res = await request(app)
+      .post('/api/riders/not-a-uuid/location')
+      .set('Authorization', `Bearer ${rider1Token}`)
+      .send({ lat: BASE_LAT, lng: BASE_LNG });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
   test('extra fields in body are ignored (lenient per spec §7)', async () => {
     const res = await request(app)
       .post(`/api/riders/${rider1Id}/location`)
@@ -456,6 +466,15 @@ describe('POST /api/riders/:id/offers/:offerId/accept', () => {
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
+  });
+
+  test('400 on malformed offer UUID route parameter', async () => {
+    const res = await request(app)
+      .post(`/api/riders/${rider1Id}/offers/not-a-uuid/accept`)
+      .set('Authorization', `Bearer ${rider1Token}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
 });
 

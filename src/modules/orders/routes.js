@@ -3,6 +3,7 @@
 const express = require('express');
 const { authenticate, requireRole } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
+const validateUuidParam = require('../../middleware/validateUuidParam');
 const { createOrderSchema, updateStatusSchema } = require('./schema');
 const { createOrder, getOrder, updateOrderStatus } = require('./service');
 const { addToDispatchSet, removeFromDispatchSet } = require('../dispatch/service');
@@ -11,6 +12,8 @@ const { removeCachedRiderOffer } = require('../riders/offerCache');
 const { publishOrderEvent } = require('../tracking/pubsub');
 
 const router = express.Router();
+
+router.param('id', validateUuidParam);
 
 // All order routes require authentication
 router.use(authenticate);

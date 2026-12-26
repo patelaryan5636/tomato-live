@@ -352,10 +352,20 @@ async function updateOrderStatus(orderId, newStatus, actor, onStatusCommitted) {
       throw createError(403, 'FORBIDDEN', 'You do not own this order');
     }
 
-    // Extra rule: READY → PICKED_UP requires the ASSIGNED rider specifically
-    if (newStatus === 'PICKED_UP' && actor.id !== order.rider_id) {
+    // Customers may cancel only orders they own.
+    if (newStatus === 'CANCELLED' && actor.role === 'customer' &&
+        actor.id !== order.customer_id) {
       await client.query('ROLLBACK');
-      throw createError(403, 'FORBIDDEN', 'Only the assigned rider can pick up this order');
+      throw createError(403, 'FORBIDDEN', 'You do not own this order');
+    }
+
+    // Rider actions require the rider assigned to this order.
+    if (['PICKED_UP', 'DELIVERED'].includes(newStatus) &&
+        actor.id !== order.rider_id) {
+      await client.query('ROLLBACK');
+      const action = newStatus === 'PICKED_UP' ? 'pick up' : 'deliver';
+      throw createError(403, 'FORBIDDEN',
+        `Only the assigned rider can ${action} this order`);
     }
 
     // Update order

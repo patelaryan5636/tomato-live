@@ -10,8 +10,8 @@ const registerSchema = z.object({
   }),
   name: z.string().min(1, 'Name is required').max(100),
   // Optional saved location for customers
-  lat: z.number().optional(),
-  lng: z.number().optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
   // Optional capacity for riders
   capacity: z.coerce.number().int().min(1).max(20).default(2).optional(),
 });

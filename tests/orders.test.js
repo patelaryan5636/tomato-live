@@ -7,7 +7,7 @@ const { getApp } = require('./helpers/testApp');
 let app;
 
 // ── Shared test actors ────────────────────────────────────────────────────────
-let customerToken, customer2Token, restaurantToken, restaurant2Token, riderToken;
+let customerToken, customer2Token, restaurantToken, restaurant2Token, riderToken, rider2Token;
 let customerId, restaurantId, restaurant2Id, riderId;
 
 // A restaurant with a saved location (used as pickup point)
@@ -56,6 +56,12 @@ beforeAll(async () => {
     name: 'Rider', capacity: 2,
   });
   riderToken = r.body.token; riderId = r.body.user.id;
+
+  r = await request(app).post('/api/auth/register').send({
+    email: 'orders_rider2@t.com', password: 'password1', role: 'rider',
+    name: 'Rider2', capacity: 2,
+  });
+  rider2Token = r.body.token;
 }, 30000);
 
 afterAll(async () => { await testDb.teardown(); }, 15000);
@@ -385,6 +391,22 @@ describe('GET /api/orders/:id', () => {
       .set('Authorization', `Bearer ${customerToken}`);
     expect(res.status).toBe(404);
   });
+
+  test('returns 400 for malformed UUIDs in order route parameters', async () => {
+    const headers = { Authorization: `Bearer ${customerToken}` };
+    const getRes = await request(app)
+      .get('/api/orders/not-a-uuid')
+      .set(headers);
+    const statusRes = await request(app)
+      .post('/api/orders/not-a-uuid/status')
+      .set(headers)
+      .send({ status: 'CANCELLED' });
+
+    expect(getRes.status).toBe(400);
+    expect(getRes.body.error.code).toBe('VALIDATION_ERROR');
+    expect(statusRes.status).toBe(400);
+    expect(statusRes.body.error.code).toBe('VALIDATION_ERROR');
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -413,6 +435,18 @@ describe('State machine — legal transitions', () => {
     const res = await setStatus(customerToken, id, 'CANCELLED');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('CANCELLED');
+  });
+
+  test('customer cannot cancel another customer’s PLACED order', async () => {
+    const id = await freshOrder();
+    const res = await setStatus(customer2Token, id, 'CANCELLED');
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FORBIDDEN');
+
+    const unchanged = await request(app)
+      .get(`/api/orders/${id}`)
+      .set('Authorization', `Bearer ${customerToken}`);
+    expect(unchanged.body.status).toBe('PLACED');
   });
 
   test('PLACED → CANCELLED by owning restaurant', async () => {
@@ -448,6 +482,20 @@ describe('State machine — legal transitions', () => {
     expect(res.body.status).toBe('CANCELLED');
   });
 
+  test('customer cannot cancel another customer’s ACCEPTED order', async () => {
+    const id = await freshOrder();
+    await markPaid(id);
+    await setStatus(restaurantToken, id, 'ACCEPTED');
+    const res = await setStatus(customer2Token, id, 'CANCELLED');
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FORBIDDEN');
+
+    const unchanged = await request(app)
+      .get(`/api/orders/${id}`)
+      .set('Authorization', `Bearer ${customerToken}`);
+    expect(unchanged.body.status).toBe('ACCEPTED');
+  });
+
   test('ACCEPTED → CANCELLED by restaurant', async () => {
     const id = await freshOrder();
     await markPaid(id);
@@ -478,6 +526,23 @@ describe('State machine — legal transitions', () => {
     const res = await setStatus(riderToken, id, 'DELIVERED');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('DELIVERED');
+  });
+
+  test('PICKED_UP → DELIVERED by a different rider → 403', async () => {
+    const id = await freshOrder();
+    await markPaid(id);
+    await setStatus(restaurantToken, id, 'ACCEPTED');
+    await setStatus(restaurantToken, id, 'READY');
+    await assignRider(id, riderId);
+    await setStatus(riderToken, id, 'PICKED_UP');
+    const res = await setStatus(rider2Token, id, 'DELIVERED');
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FORBIDDEN');
+
+    const unchanged = await request(app)
+      .get(`/api/orders/${id}`)
+      .set('Authorization', `Bearer ${customerToken}`);
+    expect(unchanged.body.status).toBe('PICKED_UP');
   });
 
   test('READY → CANCELLED by admin', async () => {

@@ -184,6 +184,15 @@ function openTrackStream(orderId, token, queryToken = false) {
 }
 
 describe('GET /api/orders/:id/track (SSE)', () => {
+  test('returns 400 for a malformed order UUID route parameter', async () => {
+    const res = await request(app)
+      .get('/api/orders/not-a-uuid/track')
+      .set('Authorization', `Bearer ${customerToken}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
   test('flushes SSE headers, then sends a snapshot and current-state ETA updates', async () => {
     const orderId = await createAssignedOrder();
     await setLocation(riderId, PICKUP.lat, PICKUP.lng - 0.02);

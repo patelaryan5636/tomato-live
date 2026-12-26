@@ -85,6 +85,41 @@ describe('POST /api/auth/register', () => {
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });
 
+  test.each([
+    ['lat-high', { lat: 90.1, lng: 0 }],
+    ['lat-low', { lat: -90.1, lng: 0 }],
+    ['lng-high', { lat: 0, lng: 180.1 }],
+    ['lng-low', { lat: 0, lng: -180.1 }],
+  ])('returns 400 for out-of-range registration coordinates (%s)', async (caseName, coordinates) => {
+    const res = await request(app)
+      .post('/api/auth/register')
+      .send({
+        email: `coordinates-${caseName}@test.com`,
+        password: 'password123',
+        role: 'customer',
+        name: 'Invalid coordinates',
+        ...coordinates,
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  test('accepts registration coordinates on the geographic boundaries', async () => {
+    const res = await request(app)
+      .post('/api/auth/register')
+      .send({
+        email: 'coordinates-boundary@test.com',
+        password: 'password123',
+        role: 'customer',
+        name: 'Boundary coordinates',
+        lat: 90,
+        lng: 180,
+      });
+
+    expect(res.status).toBe(201);
+  });
+
   test('returns 400 on password shorter than 8 chars', async () => {
     const res = await request(app)
       .post('/api/auth/register')

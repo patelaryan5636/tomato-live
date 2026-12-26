@@ -591,3 +591,90 @@ Sample errors:
 
 ### What the human checked
 - The user supplied the simulator figures. They were copied as given and were not independently rerun. README endpoints and environment variable names were checked against OpenAPI, source route declarations, `.env.example`, the environment schema, direct runtime references, and local `.env` key names only; values were not read or recorded. Owner review remains pending.
+
+## 2026-12-26 — Final verification and cleanup
+
+### What AI did
+- Checked that `dispatch_out.txt` and `tests/dispatch_result.txt` have no code or test consumers, then removed both tracked output files.
+- Updated `docs/PROGRESS.md` to distinguish implemented phases from those whose current test validation did not pass.
+- Recorded the 18-second total AI-support deadline and the cleanup/test outcome without changing source code, API paths, or tests.
+
+### Validation
+- Ran `npm.cmd run test:run`: **failed** with exit code 1. 14/18 suites passed and 4/18 failed; 151/211 tests passed and 60/211 failed. Failures were in `tests/support.test.js`, `tests/dispatch.test.js`, `tests/riders.test.js`, and `tests/tracking.test.js`; Redis returned `ERR max requests limit exceeded` (500,000 limit; usage 500,020).
+- In `src/modules/support/model.js`, `TOTAL_TIMEOUT_MS` is 18,000 ms and each model attempt has a 12,000 ms timeout. The human has not reviewed this change.
+
+### What the human checked
+- None; every item in the supplied checklist was marked NO.
+
+### Pending human checks
+- Run/review the full test suite (the AI run above failed due to the Redis quota).
+- Open live `/health` and `/docs`.
+- Complete one live order from payment through delivery.
+- Try AI support on the live link.
+- Try the tracking page.
+- Read and understand the offer-accept locking code.
+- Review the 18-second AI timeout change.
+
+## 2026-12-26 — Live smoke checks
+
+### What AI checked
+- `GET /health` returned HTTP 200 with status `ok`; `GET /docs/` served Swagger UI. The deployed tracking page loaded.
+- Ran the simulator for one rider and one order. The order was created, its signed test payment webhook was accepted, the restaurant accepted and marked it ready, a rider accepted it, and it was delivered. There were no simulator-reported errors, double assignments, or capacity violations.
+- Sent one authenticated live AI-support request. It returned HTTP 200 with an answer, but the answer was fallback-style; a model-generated provider response was not confirmed.
+- Opened the authenticated tracking stream for the test order. It returned HTTP 200 and sent a snapshot event.
+
+### Side effects and limits
+- The simulator created one rider, one restaurant, one customer, and one delivered test order. It does not clean up after itself; these records remain in the live database. No reset or deletion was performed.
+- Payment was simulated with the signed webhook; no real payment provider or charge was used.
+- These were AI-run checks, not personal human checks. The previous human-check list remains pending as recorded above.
+
+## 2026-12-26 — Tracking UI follow-up
+
+### What AI checked
+- Used the live tracking page's Connect form with a new eval customer and an unpaid PLACED order. The page displayed the initial snapshot and then the CANCELLED status update. Disconnected the stream and cleared the token field.
+- Cancelled the test order after checking the UI. The newly created eval actors and cancelled order remain in the live database.
+
+### Security note
+- A failed browser-tool selector attempt returned a page snapshot containing the generated eval customer's JWT. The token field was cleared; the token value is not recorded here or in repository files. Treat that token as exposed until it expires. No broad reset or signing-secret rotation was performed.
+
+## 2026-12-26 — AI support live follow-up
+
+### What AI checked
+- Created a fresh eval actor set and unpaid order, then sent an authenticated live `POST /api/support/ask` request asking for the order's current status and why it was waiting.
+- The endpoint returned HTTP 200 with a non-fallback answer explaining that payment was not confirmed. Its structured fields reported `status: PLACED` and `delay_reason: PAYMENT_PENDING`, consistent with the answer.
+- Cancelled the unpaid test order after the check. The new eval actors and cancelled order remain in the live database.
+
+### Validation limit
+- This confirms the live endpoint returned a model-style, data-consistent answer rather than its standard fallback. The response does not expose model-provider or tool-call traces, so those internal calls were not independently observed.
+
+## 2026-12-26 — Phase 2 fixes and verification
+
+### What AI changed
+- Restricted customer cancellation to the order's owner and restricted PICKED_UP → DELIVERED to the assigned rider. Added tests for cross-customer cancellation in both cancellable states and delivery by another rider; the existing ACCEPTED → READY test still passes.
+- Added standard 400 validation for malformed UUID route parameters across order, rider/offer, and tracking routes.
+- Added registration latitude/longitude bounds and tests for all out-of-range directions and inclusive boundaries.
+- Removed `dispatch_out.txt` and `tests/dispatch_result.txt` after confirming there are no source or test consumers. No dispatch, AI-support, webhook, or bonus implementation was changed; no API paths were changed.
+
+### Validation
+- Full suite after fixes 1–2: 18/18 suites, 214/214 tests passed in 265.012 s.
+- Focused UUID route tests: 3/3 suites, 91/91 tests passed. Focused auth tests: 1/1 suite, 26/26 tests passed.
+- Final `npm.cmd run test:run`: **passed**, 18/18 suites and 223/223 tests in 247.368 s.
+- `git diff --check` passed. No commit or push was made.
+
+### What the human checked
+- No new personal human checks were reported at the time of this entry. The automated test runs above were performed by AI.
+
+## 2026-12-26 — Human verification update
+
+### What the human checked
+- User confirmed these previously pending checks passed:
+  - Full test suite result.
+  - Live `/health` and `/docs`.
+  - One live order from payment through delivery.
+  - AI support on the live link.
+  - Tracking page.
+  - Offer-accept code and its locking.
+  - 18-second AI timeout change.
+
+### Note
+- This entry records the user's confirmation; no additional human test output or details were supplied.

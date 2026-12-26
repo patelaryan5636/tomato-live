@@ -1,6 +1,6 @@
 # PROGRESS
 
-Last updated: 2026-12-23 (live validation and README)
+Last updated: 2026-12-26 (Phase 2 fixes and final test verification)
 
 ## Phase numbering key
 Prompt numbers match the order phases were assigned in chat.
@@ -8,18 +8,20 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 
 ## Status overview
 
+Latest full-suite verification: `npm.cmd run test:run` passed 223/223 tests across 18 suites on 2026-12-26. An earlier same-day run failed after the configured Redis service exceeded its request quota; that result is historical, not the latest verification.
+
 | Prompt | Description | Internal label | Status |
 |---|---|---|---|
 | 1 | Scaffold: folders, env, migrations, health, Swagger, render.yaml | P0 | ✅ Done |
 | 1 | Auth: register, login, JWT, roles, eval hook | P1 + P7 | ✅ Done |
 | 3 | Orders: POST /api/orders, GET, state machine, idempotency | P2 | ✅ Done |
 | 4 | Payments webhook: HMAC-SHA256, raw body, idempotent | P6 | ✅ Done |
-| 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ✅ Done |
-| 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ✅ Done |
-| — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ✅ Done |
-| 8 | AI Support: tool calls, ownership, fallback template | P8 | ✅ Done |
-| — | Admin & Ops: GET /api/admin/delays, admin cancel rules | P9 | ✅ Done — tested |
-| — | Bonus: rate limiting, surge-aware assignment, batch 2 orders to one rider | P10 | ✅ Done |
+| 5 | Locations: POST /api/riders/:id/location, Redis GEO, offline sweeper | P3 | ✅ Tests pass; coordinate registration bounds validated |
+| 6 | Dispatch: BullMQ, offer locks, 30 s expiry, accept, safety-net | P4 | ⚠️ Tests pass; restart recovery and candidate-cap gaps remain |
+| — | Tracking: SSE, Redis pub/sub, ETA, heartbeat | P5 | ✅ Tests pass |
+| 8 | AI Support: tool calls, ownership, fallback template | P8 | ⚠️ Tests pass; model grounding/location follow-up remains |
+| — | Admin & Ops: GET /api/admin/delays, admin cancel rules | P9 | ✅ Tests pass |
+| — | Bonus: rate limiting, surge-aware assignment, batch 2 orders to one rider | P10 | ⚠️ Tests pass; live bonus checks remain pending |
 | 9 | API load simulator and README usage | P11 | ✅ Implemented and full-scale validated |
 
 ---
@@ -105,7 +107,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Prompt 5 — Locations (P3)
-- **Status:** ✅ Done (2026-12-22)
+- **Status:** ✅ Done — latest full suite passed 223/223 (2026-12-26).
 - **Done:**
   - `src/modules/riders/schema.js` — Zod `{lat, lng}` validation; passthrough for extra fields (spec §7)
   - `src/modules/riders/routes.js` — POST /api/riders/:id/location (rider-only, ownership check, Redis only, 204); GET /api/riders/:id/offers (rider or admin, returns `{offers:[{offer_id,order_id}]}` for PENDING unexpired offers); POST /api/riders/:id/offers/:offerId/accept → 501 NOT_IMPLEMENTED until phase 6
@@ -123,7 +125,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Prompt 6 — Dispatch (P4)
-- **Status:** ✅ Done (2026-12-22) — Copilot took over phase 6
+- **Status:** ⚠️ Implemented and tests pass; restart recovery and the 100-rider candidate cap remain outstanding.
 - **Done:**
   - Added `src/queue/index.js` and `src/modules/dispatch/worker.js`: READY orders enter the pending set after commit; the bounded sweeper feeds dispatch jobs, the worker offers to nearby riders, advances rounds after all riders are tried, and expires only offers still `PENDING`.
   - Added `src/modules/dispatch/service.js`: `acceptOffer()` locks ORDER → RIDER → OFFER, is idempotent for the same rider, rejects late accepts with `409 OFFER_EXPIRED`, assigns the rider, changes offer states, updates capacity, and logs the event transactionally.
@@ -148,7 +150,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Tracking (P5)
-- **Status:** ✅ Done (2026-12-22) — Copilot took over phase 7
+- **Status:** ✅ Done — latest full suite passed 223/223 (2026-12-26).
 - **Done:**
   - Added `src/modules/tracking/routes.js`: GET `/api/orders/:id/track` authenticates with the existing Bearer or `?token=` middleware and permits only the order's customer, restaurant, assigned rider, or an admin.
   - The SSE stream sends a snapshot after subscribing and re-reading the order, then streams `status`, `rider_location`, and `eta` events. It sends a 15-second heartbeat and unsubscribes Redis listeners on disconnect.
@@ -165,7 +167,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### AI Support (P8)
-- **Status:** ✅ Done (2026-12-22)
+- **Status:** ⚠️ Implemented and tests pass; model tool grounding and rider-location answer limitations remain outstanding.
 - **Done:**
   - Added `POST /api/support/ask` for customer-only questions, with order ownership checked by the server before any model request.
   - Added four read-only model tools: `get_order`, `get_order_timeline`, `get_rider_location`, and `classify_delay`. Tool requests are bound to a server-side `current-order` reference and cannot fetch another order.
@@ -185,7 +187,7 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 ---
 
 ### Bonus (P10)
-- **Status:** ✅ Done (2026-12-23)
+- **Status:** ⚠️ Implemented and tests pass; required live rate-limit, surge, and batching checks remain pending.
 - **Done:**
   - Kept rate limiting scoped to login, register, and support/ask. Login allows 30 failed requests per IP per 15 minutes and skips successful logins; register allows 300 requests per IP per 15 minutes; support allows 60 requests per authenticated user per 15 minutes. All limiter responses use the standard error envelope and include `Retry-After`; tests confirm order creation/status, rider location/offers/accept, payment webhook, and tracking are not throttled.
   - Added live surge calculation from READY unassigned orders and currently online riders with available capacity. Dispatch expands the default radius through 5/8/12 km as demand rises, and routes offer attempts through the oldest dispatchable orders first.
@@ -262,3 +264,15 @@ Internal build labels (P0–P11) are kept in the detail sections for cross-refer
 - **Done:** Rewrote `README.md` with the live API/docs links, system summary and Mermaid diagram, local setup, environment variable names only, the full endpoint list, request assumptions, SSE channels/events, dispatch safety and timeout behavior, location scaling, bounded queue design, tests/simulator instructions, live bonus checks, free-hosting limits, and the user-provided live simulator result.
 - **Validation:** Cross-checked documented API routes against OpenAPI and source route declarations. Cross-checked environment variable names against `.env.example`, the environment schema, and direct runtime references. No tests were run because this was documentation-only.
 - **Human checked:** Pending owner review. The live simulator metrics are the values provided by the user; they were not independently rerun.
+
+### Final verification and human checks (2026-12-26)
+- Removed `dispatch_out.txt` and `tests/dispatch_result.txt` after checking for references. No source or test code references them; the only remaining match for `dispatch_out.txt` is historical documentation, plus the ignore rule.
+- An earlier full-suite run failed (151/211 tests) after the configured Redis service exceeded its request quota. The latest run after the approved fixes passed: 18/18 suites and 223/223 tests in 247.368 s.
+- After fixes 1–2, the full suite passed 214/214 tests across 18 suites. Focused UUID route tests passed 91/91 across 3 suites; focused auth tests passed 26/26.
+- The implemented AI support timeout in `src/modules/support/model.js` is an 18-second total deadline; the per-attempt timeout is 12 seconds.
+- Live smoke checks run after the initial cleanup: `/health` returned `{"status":"ok"}`; `/docs/` served Swagger UI; the tracking page loaded. The one-order simulator run created one rider, restaurant, customer, and order; its signed test payment webhook succeeded and the order reached DELIVERED with no dispatch/capacity errors. This used the test webhook, not a real payment-provider charge.
+- Live `POST /api/support/ask` returned HTTP 200 with a fallback-style answer; a model-generated provider response was not confirmed. The authenticated tracking stream returned HTTP 200 and a snapshot.
+- The live simulator does not clean up: those three test actors and the delivered test order remain in the live database. No cleanup/reset was run.
+- Tracking-page UI follow-up: the Connect form displayed the PLACED snapshot and then the CANCELLED status event; the stream was disconnected. One additional eval actor set and order were created, and the order was cancelled after the check.
+- AI-support follow-up: a fresh live support request returned a non-fallback answer consistent with `PLACED` / `PAYMENT_PENDING`; its unpaid test order was cancelled. This created a third eval actor set and a second cancelled test order, all still present in the live database.
+- The user subsequently confirmed that all seven previously pending human checks passed. The automated test run remains recorded separately from that confirmation.

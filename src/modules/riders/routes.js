@@ -3,6 +3,7 @@
 const express = require('express');
 const { authenticate, requireRole } = require('../../middleware/authenticate');
 const { createError } = require('../../middleware/errorHandler');
+const validateUuidParam = require('../../middleware/validateUuidParam');
 const { requestTiming } = require('../../metrics/runtime');
 const { locationSchema } = require('./schema');
 const { setLocation } = require('./location');
@@ -12,6 +13,9 @@ const { publishOrderEvent } = require('../tracking/pubsub');
 const { getCachedRiderOffers } = require('./offerCache');
 
 const router = express.Router();
+
+router.param('id', validateUuidParam);
+router.param('offerId', validateUuidParam);
 
 // All rider routes require authentication
 router.use(authenticate);
