@@ -249,9 +249,9 @@ As recorded in [docs/AI_LOG.md](docs/AI_LOG.md), Kiro and GitHub Copilot wrote m
 
 ### Owner checks recorded
 
-- The owner authorized a local API run using the configured remote test services and later confirmed that the remote Redis was dedicated to testing.
-- The owner supplied the live simulator figures in this README. The AI log explicitly says those figures were copied as supplied and were not independently rerun.
-- Code/diff review, live worker-log inspection, and several design/demo checks remain marked **pending** in the AI log. Those items are still pending; this section does not claim that they were completed.
+- On 26 December, the owner confirmed the test suite result, live `/health` and `/docs`, one live order from payment through delivery, live AI support, the tracking page, the offer-accept locking code, and the 18-second AI timeout.
+- Claude was also used to review the repository and suggest and make fixes. Claude did not check the live site.
+- The simulator figures above were supplied by the owner and were not independently rerun.
 
 ### Bugs and operational issues recorded
 
